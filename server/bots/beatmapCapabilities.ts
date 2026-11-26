@@ -61,6 +61,104 @@ export async function runBeatmapLookup(args: Record<string, unknown>): Promise<s
   return lines.join('\n');
 }
 
+export type PpScoreMode = 'stable' | 'lazer' | 'unknown';
+
+export interface PpCalcSliderStats {
+  largeTickHits?: number;
+  smallTickHits?: number;
+  sliderEndHits?: number;
+}
+
+export interface PpCalcOptions {
+  scoreMode: Exclude<PpScoreMode, 'unknown'>;
+  modsJson?: string;
+  slider?: PpCalcSliderStats;
+}
+
+export function normalizePpScoreMode(value: unknown): PpScoreMode | null {
+  const text = String(value ?? '').trim().toLowerCase();
+  if (!text) return null;
+  if (text === 'stable') return 'stable';
+  if (text === 'lazer') return 'lazer';
+  if (text === 'unknown') return 'unknown';
+  return null;
+}
+
+/**
+ * 计分模式只认 osu! API 的权威字段：
+ * - build_id > 0：Lazer
+ * - legacy_score_id 存在（包括 0）或 legacy_total_score > 0：Stable
+ * 两者冲突或都缺失时保留 unknown，绝不用 started_at / solo_score 猜来源。
+ */
+export function resolveScoreMode(score: any): PpScoreMode {
+  const buildId = Number(score?.build_id);
+  const hasBuild = Number.isFinite(buildId) && buildId > 0;
+  const hasLegacyId = score?.legacy_score_id !== null && score?.legacy_score_id !== undefined;
+  const legacyTotal = Number(score?.legacy_total_score);
+  const hasLegacyScore = Number.isFinite(legacyTotal) && legacyTotal > 0;
+  const hasLegacy = hasLegacyId || hasLegacyScore;
+  if (hasBuild && !hasLegacy) return 'lazer';
+  if (!hasBuild && hasLegacy) return 'stable';
+  return 'unknown';
+}
+
+/** 保留原始 Mod settings（尤其 CL.no_slider_head_accuracy），不要只发缩写。 */
+export function scoreModsJson(score: any): string {
+  const raw: unknown[] = Array.isArray(score?.mods) ? score.mods : [];
+  const mods = raw.map((mod): { acronym: string; settings?: unknown } | null => {
+    if (typeof mod === 'string') {
+      const acronym = mod.trim().toUpperCase();
+      return acronym && acronym !== 'NM' ? { acronym } : null;
+    }
+    if (!mod || typeof mod !== 'object') return null;
+    const acronym = String((mod as { acronym?: unknown }).acronym || '').trim().toUpperCase();
+    if (!acronym || acronym === 'NM') return null;
+    const settings = (mod as { settings?: unknown }).settings;
+    return settings && typeof settings === 'object' ? { acronym, settings } : { acronym };
+  }).filter((mod): mod is { acronym: string; settings?: unknown } => Boolean(mod));
+  return JSON.stringify(mods);
+}
+
+/** Lazer 估算需要的滑条命中数据；Stable 不发送这些字段。 */
+export function scoreSliderStats(score: any): PpCalcSliderStats {
+  const stats = score?.statistics && typeof score.statistics === 'object' ? score.statistics : {};
+  const read = (key: string): number | undefined => {
+    const value = Number(stats[key]);
+    return Number.isFinite(value) ? value : undefined;
+  };
+  const result: PpCalcSliderStats = {
+    largeTickHits: read('large_tick_hit'),
+    smallTickHits: read('small_tick_hit'),
+    sliderEndHits: read('slider_tail_hit'),
+  };
+  return Object.fromEntries(
+    Object.entries(result).filter(([, value]) => value !== undefined),
+  ) as PpCalcSliderStats;
+}
+
+export function buildPpCalcQuery(
+  beatmapId: number,
+  mods: string[],
+  accuracy: number,
+  combo: number | null = null,
+  misses: number = 0,
+  options?: PpCalcOptions,
+): URLSearchParams {
+  const query = new URLSearchParams({ bid: String(beatmapId), mode: 'osu' });
+  query.set('accuracy', String(accuracy));
+  if (combo !== null) query.set('combo', String(combo));
+  query.set('miss', String(misses));
+  if (mods.length > 0) query.set('mods', mods.join(''));
+  if (options?.scoreMode) query.set('score_mode', options.scoreMode);
+  if (options?.modsJson) query.set('mods_json', options.modsJson);
+  if (options?.scoreMode === 'lazer' && options.slider) {
+    if (options.slider.largeTickHits !== undefined) query.set('large_tick_hits', String(options.slider.largeTickHits));
+    if (options.slider.smallTickHits !== undefined) query.set('small_tick_hits', String(options.slider.smallTickHits));
+    if (options.slider.sliderEndHits !== undefined) query.set('slider_end_hits', String(options.slider.sliderEndHits));
+  }
+  return query;
+}
+
 /** capability=pp_calc：rosu 估算 pp（雨沐 /pub/map/calculate）。 */
 export async function fetchPpCalcJson(
   beatmapId: number,
@@ -68,12 +166,12 @@ export async function fetchPpCalcJson(
   accuracy: number,
   combo: number | null = null,
   misses: number = 0,
+  options?: PpCalcOptions,
 ): Promise<any> {
-  const query = new URLSearchParams({ bid: String(beatmapId), mode: 'osu' });
-  query.set('accuracy', String(accuracy));
-  if (combo !== null) query.set('combo', String(combo));
-  query.set('miss', String(misses));
-  if (mods.length > 0) query.set('mods', mods.join(''));
+  if (!options?.scoreMode) {
+    throw new Error('pp 估算必须明确计分模式（stable 或 lazer），不接受隐式 Stable。');
+  }
+  const query = buildPpCalcQuery(beatmapId, mods, accuracy, combo, misses, options);
 
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 30_000);
@@ -107,8 +205,12 @@ export async function runPpCalc(args: Record<string, unknown>): Promise<string> 
   const accuracy = hasAccuracy ? Number(args.accuracy) : 100;
   const combo = args.combo !== undefined && args.combo !== null && args.combo !== '' ? Number(args.combo) : null;
   const misses = args.misses !== undefined && args.misses !== null && args.misses !== '' ? Number(args.misses) : 0;
+  const scoreMode = normalizePpScoreMode(args.score_mode) ?? 'stable';
+  if (scoreMode === 'unknown') {
+    throw new Error('计分模式未知，拒绝按 Stable 或 Lazer 估算；请明确 score_mode=stable 或 lazer。');
+  }
 
-  const body = await fetchPpCalcJson(beatmapId, mods, accuracy, combo, misses);
+  const body = await fetchPpCalcJson(beatmapId, mods, accuracy, combo, misses, { scoreMode });
 
   const calc = body.calculation;
   const beatmap = body.beatmap;
@@ -126,7 +228,7 @@ export async function runPpCalc(args: Record<string, unknown>): Promise<string> 
   return [
     `【pp 估算】${beatmap.artist} - ${beatmap.title} [${beatmap.version}]${mods.length ? ` +${mods.join('')}` : ''}（BID ${beatmap.id}）`,
     `${accuracy}% acc / ${comboText} / ${misses} miss → 估算约 ${calc.estimated_pp.toFixed(2)}pp`,
-    '（rosu 估算值，不是官方精确 pp；仅 osu!std，lazer 语义与正式成绩可能有差异）',
+    `（rosu 估算值，不是官方精确 pp；计分模式: ${scoreMode === 'lazer' ? 'Lazer' : 'Stable'}${args.score_mode === undefined ? '（未指定，按 Stable）' : ''}）`,
     breakdown ? `构成: ${breakdown}` : '',
     `带 mod 星数 ${calc.stars.toFixed(2)}★ | AR ${calc.ar != null ? calc.ar.toFixed(2) : '?'} | OD ${calc.od != null ? calc.od.toFixed(2) : '?'} | HP ${calc.hp != null ? calc.hp.toFixed(2) : '?'} | max combo ${calc.max_combo}`,
     ladder ? `FC acc 阶梯: ${ladder}` : '',
@@ -149,6 +251,8 @@ export function beatmapDensity(beatmap: {
 const BP_SS_ENRICH_CONCURRENCY = 4;
 
 export interface BpScoreEnrichment {
+  /** 成绩的计分模式；unknown 表示未估算。 */
+  scoreMode: PpScoreMode;
   /** SS（100% acc、FC、0 miss）rosu 估算 pp；失败时 null。 */
   ssPp: number | null;
   /** 本成绩的 pp 构成（aim/speed/acc，1 位小数）；失败时 null。 */
@@ -162,12 +266,18 @@ export interface BpScoreEnrichment {
 interface BpEnrichInput {
   beatmapId: number;
   mods: string[];
+  /** 原始 Mod settings JSON，保留 CL.no_slider_head_accuracy 等设置。 */
+  modsJson?: string;
+  /** 由 build_id / legacy_score_id 等权威字段解析；unknown 不估算。 */
+  scoreMode: PpScoreMode;
   /** 0-100；缺省 100（即按 SS 拉取）。 */
   accuracy?: number;
   /** null = FC；缺省 null。 */
   combo?: number | null;
   /** 缺省 0。 */
   misses?: number;
+  /** Lazer 滑条命中数据；Stable 忽略。 */
+  slider?: PpCalcSliderStats;
 }
 
 const ACC_LADDER_KEYS = ['1.00', '0.99', '0.98', '0.96', '0.94', '0.92'];
@@ -186,7 +296,17 @@ export async function enrichBpScoresWithSs(
   const worker = async () => {
     while (cursor < scores.length) {
       const index = cursor++;
-      const { beatmapId, mods, accuracy, combo, misses } = scores[index];
+      const { beatmapId, mods, modsJson, scoreMode, accuracy, combo, misses, slider } = scores[index];
+      if (scoreMode === 'unknown') {
+        results[index] = {
+          scoreMode: 'unknown',
+          ssPp: null,
+          breakdown: null,
+          density26: null,
+          attributes: null,
+        };
+        continue;
+      }
       try {
         const body = await fetchPpCalcJson(
           beatmapId,
@@ -194,10 +314,11 @@ export async function enrichBpScoresWithSs(
           accuracy ?? 100,
           combo ?? null,
           misses ?? 0,
+          { scoreMode, modsJson, slider },
         );
         const calc = body.calculation;
         const ladder: Record<string, number> = calc.fc_ladder || {};
-        const ssPp = Number(ladder['1.00']);
+        const ssPp = Number(calc.perfect_pp ?? ladder['1.00']);
         const accKeys = ACC_LADDER_KEYS.filter((key) => Number.isFinite(Number(ladder[key])));
         const requestAcc = (accuracy ?? 100) / 100;
         const closest = accKeys.length
@@ -205,7 +326,12 @@ export async function enrichBpScoresWithSs(
               Math.abs(Number(key) - requestAcc) < Math.abs(Number(best) - requestAcc) ? key : best,
             )
           : null;
-        const fullPp = closest ? Number(ladder[closest]) : null;
+        const fullPpValue = calc.full_pp;
+        const fullPp = fullPpValue !== null && fullPpValue !== undefined && Number.isFinite(Number(fullPpValue))
+          ? Number(fullPpValue)
+          : closest
+            ? Number(ladder[closest])
+            : null;
         const attributes: Record<string, number> = {};
         if (Number.isFinite(Number(calc.estimated_pp))) attributes.pp = Number(calc.estimated_pp);
         for (const [key, value] of Object.entries({
@@ -232,6 +358,7 @@ export async function enrichBpScoresWithSs(
           ? body.density_26.map((value: unknown) => Number(value)).filter((value: number) => Number.isFinite(value))
           : null;
         results[index] = {
+          scoreMode,
           ssPp: Number.isFinite(ssPp) ? ssPp : null,
           breakdown: parts.length ? parts.join('/') : null,
           density26: density26 && density26.length ? density26 : null,
@@ -251,8 +378,10 @@ export function formatBpEnrichmentSuffix(
   ssPp: number | null,
   breakdown: string | null,
   density: number | null,
+  scoreMode: PpScoreMode | null = null,
 ): string {
   const parts: string[] = [];
+  if (scoreMode === 'unknown') parts.push('计分模式未知，未估算');
   if (ssPp !== null) parts.push(`SS≈${ssPp.toFixed(1)}pp`);
   if (breakdown) parts.push(`构成 ${breakdown}`);
   if (density !== null) parts.push(`密度 ${density.toFixed(1)}/s`);

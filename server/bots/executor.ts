@@ -1993,12 +1993,16 @@ async function executeInternalBotCommandInner(
           rankedScores.map((entry) => {
             const score = entry.score;
             const statistics = (score as any).statistics || {};
+            const scoreMode = helpers.resolveScoreMode(score);
             return {
               beatmapId: Number(score.beatmap?.id || 0),
               mods: scoreModAcronyms(score),
+              modsJson: helpers.scoreModsJson(score),
+              scoreMode,
               accuracy: Number(score.accuracy || 0) > 0 ? Number(score.accuracy) * 100 : 100,
               combo: Number(score.max_combo) > 0 ? Number(score.max_combo) : null,
               misses: Number(statistics.miss || 0),
+              slider: scoreMode === 'lazer' ? helpers.scoreSliderStats(score) : undefined,
             };
           }),
         );
@@ -2014,6 +2018,7 @@ async function executeInternalBotCommandInner(
             enrichment?.ssPp ?? null,
             enrichment?.breakdown ?? null,
             density,
+            enrichment?.scoreMode ?? null,
           );
         }
         lines.push(`  ${formatInternalScoreLine(entry.score, {
