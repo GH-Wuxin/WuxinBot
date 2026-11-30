@@ -67,6 +67,24 @@ assert.equal(responseTrace.usage.cacheWriteTokens, 1);
 assert.equal(JSON.stringify(responseTrace).includes('not-for-console'), false, 'tool arguments must be recursively redacted');
 assert.equal(extractProviderResponseTrace({ choices: [{ message: { content: 'answer' } }] }).reasoningExposed, false);
 
+const drawTrace = extractProviderResponseTrace({ choices: [{ message: {
+  content: '聊天模型的附带正文',
+  reasoning_content: '聊天模型的内部推理',
+  tool_calls: [
+    { function: { name: 'Draw', arguments: JSON.stringify({
+      prompt: '  画一张横版海报。 Bearer fixture-draw-secret  ',
+      referencePayload: 'unrelated-fixture-input',
+    }) } },
+    { function: { name: 'Draw', arguments: '{malformed' } },
+  ],
+} }] }, true);
+assert.deepEqual(drawTrace.toolCalls.map(call => call.arguments), [
+  { prompt: '画一张横版海报。 [REDACTED]' },
+  {},
+]);
+assert.equal(drawTrace.content, '');
+assert.equal(drawTrace.reasoning, '');
+
 const usageTraceId = startRequestTrace({ ...input, messageId: 'usage-depth' });
 withRequestTrace(usageTraceId, () => {
   traceEvent('MODEL', 'model_call_completed', { status: 'ok', response: responseTrace });

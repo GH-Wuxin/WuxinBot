@@ -5,7 +5,7 @@ import { sanitizeToolResult, looksLikeToolCallMarkup, stripToolCallMarkup, parse
 import { buildV2ModelToolResult, normalizeAgentToolCall, osuCapabilityForToolCall } from '../agentToolContracts.js';
 import { withStickerReplyInstruction } from '../../bot/stickers/finalReply.js';
 import { normalizePlayerName } from '../playerName.js';
-import { traceEvent } from '../../requestTrace.js';
+import { toolArgumentsForTrace, traceEvent } from '../../requestTrace.js';
 import { thinkingParamsForLevel } from '../../bot/llm.js';
 import type { LlmCompletionMeta } from '../../bot/llm.js';
 import { emptyTurnState, reasoningEnabledFor, reasoningInput } from '../../bot/reasoningRouter.js';
@@ -279,13 +279,11 @@ export async function runToolLoop(
   const executeTracedToolCall = async (toolCall: any, toolContext: any) => {
     const startedAt = Date.now();
     const toolName = String(toolCall?.function?.name || 'unknown');
-    let traceArguments = toolCall?.function?.arguments || {};
-    try { traceArguments = JSON.parse(String(traceArguments)); } catch { /* redactor handles raw text */ }
     traceEvent('TOOL', 'tool_call_started', {
       status: 'running',
       toolCallId: toolCall?.id,
       toolName,
-      arguments: toolName === 'Draw' ? '[生图输入不记录]' : traceArguments,
+      arguments: toolArgumentsForTrace(toolName, toolCall?.function?.arguments || {}),
     });
     try {
       const result = await executeToolCallFn(toolCall, toolContext);

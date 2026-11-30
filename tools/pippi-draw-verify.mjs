@@ -12,7 +12,8 @@ process.env.PIPPI_DRAW_OUTPUT_DIR = path.join(dataDir, 'test-output');
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aPioAAAAASUVORK5CYII=', 'base64');
 const selfRef = await fs.readFile(new URL('../server/assets/pippi-draw-reference.png', import.meta.url));
 const selfRefHash = createHash('sha256').update(selfRef).digest('hex');
-const privatePrompt = 'DRAW_TEST_PRIVATE_PROMPT_SHOULD_NOT_BE_IN_TRACE';
+const fixturePrompt = '画一只骑车的鹈鹕，横版构图，保留脚踏车的完整轮廓。';
+const upstreamErrorText = 'DRAW_TEST_PROVIDER_ERROR_SHOULD_NOT_BE_IN_TRACE';
 const calls = { chat: [], images: [], qq: [], media: [] };
 const nativeFetch = globalThis.fetch;
 let plan;
@@ -60,7 +61,7 @@ globalThis.fetch = async (input, init) => {
     if (delayedGeneration) await delayedGeneration;
     return imageResponseStatus === 200
       ? json({ data: [{ b64_json: png.toString('base64') }], usage: { input_tokens: 11, output_tokens: 23 } })
-      : json({ error: { message: privatePrompt } }, imageResponseStatus);
+      : json({ error: { message: upstreamErrorText } }, imageResponseStatus);
   }
   if (address.origin === 'http://127.0.0.1:29012') {
     const data = JSON.parse(init.body);
@@ -143,7 +144,7 @@ test('only enabled group exposes the extra system prompt and Draw, discussion us
 });
 
 test('natural-language OneBot entry: one LLM call, default 2.6, message pipeline returns before image settles', async () => {
-  reset({ prompt: privatePrompt });
+  reset({ prompt: '  ' + fixturePrompt + '\n' });
   let release;
   delayedGeneration = new Promise(resolve => { release = resolve; });
   try {
@@ -156,9 +157,20 @@ test('natural-language OneBot entry: one LLM call, default 2.6, message pipeline
     assert.equal(calls.images[0].path, '/v1/images/generations');
     assert.equal(calls.images[0].args.model, 'gpt-image-2.6-sunburst');
     assert.equal(calls.images[0].auth, 'Bearer draw-test-key');
-    assert.equal(calls.images[0].args.prompt, privatePrompt);
-    const traceJson = JSON.stringify({ traces: listRequestTraces(), prompts: listPromptCalls() });
-    assert.ok(!traceJson.includes(privatePrompt));
+    const sentPrompt = calls.images[0].args.prompt;
+    assert.equal(sentPrompt, fixturePrompt);
+    const traces = listRequestTraces();
+    const promptCalls = listPromptCalls();
+    const trace = traces.find(entry => entry.messageId === '1010');
+    const plannedDraw = trace?.events.find(entry => entry.name === 'model_call_completed')
+      ?.data?.response?.toolCalls.find(call => call.name === 'Draw');
+    const executedDraw = trace?.events.find(entry => entry.name === 'tool_call_started' && entry.data?.toolName === 'Draw');
+    const snapshot = promptCalls.find(call => call.requestId === trace?.id && call.response?.toolCalls.includes('"Draw"'));
+    const snapshotDraw = JSON.parse(snapshot?.response?.toolCalls || '[]').find(call => call.name === 'Draw');
+    assert.deepEqual(plannedDraw?.arguments, { prompt: sentPrompt });
+    assert.deepEqual(executedDraw?.data?.arguments, { prompt: sentPrompt });
+    assert.deepEqual(snapshotDraw?.arguments, { prompt: sentPrompt });
+    const traceJson = JSON.stringify({ traces, prompts: promptCalls });
     assert.ok(!traceJson.includes('draw-test-key'));
   } finally { release(); }
   assert.equal((await waitForBackgroundTasks(4000)).drained, true);
@@ -173,19 +185,39 @@ test('natural-language OneBot entry: one LLM call, default 2.6, message pipeline
 });
 
 test('self-portrait uses bundled exact 6820; reference-only requests go to edits', async () => {
-  reset({ prompt: privatePrompt, model: '2.5', references: ['pippi_self'] });
+  reset({ prompt: fixturePrompt, model: '2.5', references: ['pippi_self'] });
   await emit(1020, GROUP_ON, '画一个穿冬装的你自己，用2.5');
   assert.equal((await waitForBackgroundTasks(4000)).drained, true);
   assert.equal(calls.chat.length, 1);
   assert.equal(calls.images.length, 1);
   assert.equal(calls.images[0].path, '/v1/images/edits');
   assert.equal(calls.images[0].args.model, 'gpt-image-2.5-sunburst');
+  const sentPrompt = fixturePrompt + '\n保持原画风。';
+  assert.equal(calls.images[0].args.prompt, sentPrompt);
   assert.deepEqual(calls.images[0].parts, [selfRefHash]);
   assert.equal(calls.media.length, 0);
+  const trace = listRequestTraces().find(entry => entry.messageId === '1020');
+  const ready = trace?.events.find(entry => entry.name === 'pippi_draw_prompt_ready');
+  assert.equal(ready?.data?.prompt, sentPrompt);
+  assert.equal(ready?.data?.referenceCount, 1);
+});
+
+test('explicit style takes priority and the default sentence is added at most once', async () => {
+  const watercolor = '用水彩画一张 Pippi 弹吉他的图片。';
+  reset({ prompt: watercolor, references: ['pippi_self'], preserveOriginalStyle: false });
+  await emit(1021, GROUP_ON, '用水彩画一张你弹吉他的图片');
+  assert.equal((await waitForBackgroundTasks(4000)).drained, true);
+  assert.equal(calls.images[0].args.prompt, watercolor);
+
+  const alreadyPreserved = '画一张 Pippi 弹吉他的图片。保持原画风。';
+  reset({ prompt: alreadyPreserved, references: ['pippi_self'] });
+  await emit(1022, GROUP_ON, '画个你弹吉他的图片，保持原画风');
+  assert.equal((await waitForBackgroundTasks(4000)).drained, true);
+  assert.equal(calls.images[0].args.prompt, alreadyPreserved);
 });
 
 test('a posted and separately quoted in-room image retain different target/reference roles', async () => {
-  reset({ prompt: privatePrompt, model: '2.0', targets: ['quoted:1'], references: ['current:1'] });
+  reset({ prompt: fixturePrompt, model: '2.0', targets: ['quoted:1'], references: ['current:1'] });
   quoteResult = { message_id: 9900, message_type: 'group', group_id: GROUP_ON, sender: { user_id: 100 },
     message: [img('https://gchat.qpic.cn/target')] };
   await emit(1030, GROUP_ON, '用2.0把引用的原图照这张配色改一下', [quoted(9900), img('https://gchat.qpic.cn/reference')]);
@@ -199,32 +231,33 @@ test('a posted and separately quoted in-room image retain different target/refer
 });
 
 test('can edit the previous output by direct reply without reuploading it', async () => {
-  reset({ prompt: privatePrompt });
+  reset({ prompt: fixturePrompt });
   await emit(1040, GROUP_ON, '画个图标');
   await waitForBackgroundTasks(4000);
   const producedMessageId = nextMessage;
-  reset({ prompt: privatePrompt, targets: ['quoted:1'] });
+  reset({ prompt: fixturePrompt, targets: ['quoted:1'] });
   await emit(1041, GROUP_ON, '这张改白底', [quoted(producedMessageId)]);
   assert.equal((await waitForBackgroundTasks(4000)).drained, true);
   assert.equal(calls.images.length, 1);
   assert.equal(calls.images[0].path, '/v1/images/edits');
+  assert.equal(calls.images[0].args.prompt, fixturePrompt + '\n保持原画风。');
   assert.equal(calls.images[0].parts.length, 1);
   assert.equal(calls.media.length, 0);
   assert.match(calls.qq[1].message, /^\[CQ:reply,id=1041\]/);
 });
 
 test('unknown versions, unverified quotes, arbitrary local paths and non-CDN URLs cannot invoke provider', async () => {
-  reset({ prompt: privatePrompt, model: 'third-party-model' });
+  reset({ prompt: fixturePrompt, model: 'third-party-model' });
   await emit(1050, GROUP_ON, '用随便什么版本画');
   assert.equal(calls.images.length, 0);
   assert.match(calls.qq[0].message, /没有替你换模型/);
-  reset({ prompt: privatePrompt, targets: ['quoted:1'] });
+  reset({ prompt: fixturePrompt, targets: ['quoted:1'] });
   quoteResult = { message_id: 9901, message_type: 'group', group_id: GROUP_OFF, sender: { user_id: 100 },
     message: [img('https://gchat.qpic.cn/other-group')] };
   await emit(1051, GROUP_ON, '改引用图片', [quoted(9901)]);
   assert.equal(calls.images.length, 0);
   assert.equal(calls.media.length, 0);
-  reset({ prompt: privatePrompt, targets: ['current:1'] });
+  reset({ prompt: fixturePrompt, targets: ['current:1'] });
   await emit(1052, GROUP_ON, '改附件', [{ type: 'image', data: { file: path.join(dataDir, 'sensitive.png') } }]);
   await waitForBackgroundTasks(4000);
   assert.equal(calls.images.length, 0);
@@ -236,7 +269,7 @@ test('unknown versions, unverified quotes, arbitrary local paths and non-CDN URL
 });
 
 test('closing the switch after queue acknowledgement suppresses output on an already-running job', async () => {
-  reset({ prompt: privatePrompt });
+  reset({ prompt: fixturePrompt });
   let release;
   delayedGeneration = new Promise(resolve => { release = resolve; });
   try {
@@ -257,11 +290,11 @@ test('closing the switch after queue acknowledgement suppresses output on an alr
 });
 
 test('unsupported model response is never retried or silently downgraded', async () => {
-  reset({ prompt: privatePrompt, model: '2.5-flare' });
+  reset({ prompt: fixturePrompt, model: '2.5-flare' });
   imageResponseStatus = 403;
   await emit(1070, GROUP_ON, '用2.5 Flare试试');
   assert.equal((await waitForBackgroundTasks(4000)).drained, true);
   assert.deepEqual(calls.images.map(x => x.args.model), ['gpt-image-2.5-flare']);
   assert.match(calls.qq[1].message, /没有自动换模型/);
-  assert.ok(!JSON.stringify(listRequestTraces()).includes(privatePrompt));
+  assert.ok(!JSON.stringify(listRequestTraces()).includes(upstreamErrorText));
 });

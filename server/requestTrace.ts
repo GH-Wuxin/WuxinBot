@@ -58,6 +58,15 @@ function parseToolArguments(value: unknown) {
   try { return JSON.parse(value); } catch { return value; }
 }
 
+export function toolArgumentsForTrace(toolName: unknown, value: unknown) {
+  const args = parseToolArguments(value);
+  if (toolName !== 'Draw') return args;
+  // Show the prompt supplied to Draw, without retaining unrelated fields
+  // or malformed argument text. The trace still applies normal secret redaction.
+  const prompt = (args as { prompt?: unknown } | null)?.prompt;
+  return typeof prompt === 'string' ? { prompt: prompt.trim() } : {};
+}
+
 export function redactTraceValue(value: unknown, depth = 0): unknown {
   try {
     if (depth > MAX_REDACTION_DEPTH) return '[TRUNCATED]';
@@ -264,7 +273,7 @@ export function extractProviderResponseTrace(response: any, drawEnabled = false)
     toolCalls: (message?.tool_calls || []).map((call: any) => ({
       id: call?.id,
       name: call?.function?.name,
-      arguments: call?.function?.name === 'Draw' ? '[生图输入不记录]' : parseToolArguments(call?.function?.arguments),
+      arguments: toolArgumentsForTrace(call?.function?.name, call?.function?.arguments),
     })),
     finishReason: response?.choices?.[0]?.finish_reason || '',
     usage: {
