@@ -125,6 +125,7 @@ export interface ToolLoopOptions {
 
 export interface ToolLoopResult {
   text: string;
+  notice?: { kind: string; facts: string };
   usage: any;
   toolCallsMade: number;
   iterations: number;
@@ -231,25 +232,19 @@ function sanitizeDirectDeliveryContent(content: string): string {
     .trim();
 }
 
-/**
- * Model responses that write tool invocations as literal XML/DSML text must
- * never reach the chat. When a direct payload (panel/image) already exists,
- * the lead is cosmetic and pure markup is dropped so the caller uses its
- * deterministic fallback lead. Without a payload, pure markup becomes a
- * neutral fallback instead of a silent failure.
- */
-const TOOL_MARKUP_FALLBACK_TEXT = '这个问题我暂时答不上来，你换个说法，或者让我查点具体数据试试？';
-
+/** Tool invocation markup is a protocol artifact, never chat content. */
 function sanitizeToolReplyText(text: string): string {
   const raw = String(text || '');
   if (!looksLikeToolCallMarkup(raw)) return raw;
   return stripToolCallMarkup(raw);
 }
 
-function finalReplyText(text: string): string {
-  const raw = String(text || '');
-  if (!looksLikeToolCallMarkup(raw)) return raw;
-  return stripToolCallMarkup(raw) || TOOL_MARKUP_FALLBACK_TEXT;
+function terminalToolNotice(result: ToolResult): ToolLoopResult['notice'] {
+  if (result.ok && result.metadata?.terminal !== 'recommend_cooldown') return undefined;
+  return {
+    kind: 'tool_status',
+    facts: sanitizeToolResult(result.content || '', 800) || '本轮查询未完成，未取得可用数据。',
+  };
 }
 
 export async function runToolLoop(
@@ -455,7 +450,8 @@ export async function runToolLoop(
         `(${turnToolCallsMade()}/${AGENT_MAX_TOOL_CALLS_PER_TURN})`,
       );
       return {
-        text: '本轮工具调用已达上限，这次查询没有执行，请稍后再试。',
+        text: '',
+        notice: { kind: 'tool_call_limit', facts: '本轮工具调用已达上限，最后一次查询未执行。' },
         usage: totalUsage,
         toolCallsMade: 0,
         iterations: 0,
@@ -494,8 +490,8 @@ export async function runToolLoop(
       recommendToolCalled = true;
     }
 
-    // Terminal deterministic reply (cooldown or failed fallback): deliver
-    // verbatim and never let the LLM lead or comment on it.
+    // Stop routing for a terminal tool. Status facts and report payloads have
+    // different display paths in the conversation caller.
     if (result.final) {
       const terminalSatisfied = toolResultSatisfiesEvidence(
         evidenceRequirement,
@@ -504,7 +500,8 @@ export async function runToolLoop(
       );
       if (evidenceRequirement && !terminalSatisfied && result.metadata?.terminal !== 'fallback_unavailable') {
         return {
-          text: '[系统] 工具返回结果与本轮取证要求不匹配，无法生成有数据依据的回答。',
+          text: '',
+          notice: { kind: 'tool_evidence_mismatch', facts: '工具结果与本轮取证要求不匹配，当前没有可验证的数据。' },
           usage: totalUsage,
           toolCallsMade: 1,
           iterations: 1,
@@ -518,15 +515,17 @@ export async function runToolLoop(
           evidenceRequirementSatisfied: false,
         };
       }
+      const notice = terminalToolNotice(result);
       return {
         text: '',
+        notice,
         usage: totalUsage,
         toolCallsMade: 1,
         iterations: 1,
         recommendToolCalled,
         images: result.images || [],
         deliverOnlyImages: collectedDeliverOnlyImages,
-        directContent: sanitizeDirectDeliveryContent(result.directContent || result.content),
+        directContent: notice ? '' : sanitizeDirectDeliveryContent(result.directContent || result.content),
         toolCallsSkippedByCap: 0,
         hardCapReached: false,
         toolCallsMadeThisTurn: turnToolCallsMade(),
@@ -534,11 +533,11 @@ export async function runToolLoop(
       };
     }
 
-    // Deterministic routing owns failures: the LLM never gets a chance to
-    // improvise a recommendation (or any data) when the tool itself failed.
+    // The request ended without evidence; the caller can explain the status.
     if (!result.ok) {
       return {
-        text: String(result.content || '查询失败，请稍后再试。'),
+        text: '',
+        notice: terminalToolNotice(result),
         usage: totalUsage,
         toolCallsMade: 1,
         iterations: 1,
@@ -561,7 +560,8 @@ export async function runToolLoop(
     );
     if (evidenceRequirement && !evidenceRequirementSatisfied) {
       return {
-        text: '[系统] 工具返回结果与本轮取证要求不匹配，无法生成有数据依据的回答。',
+        text: '',
+        notice: { kind: 'tool_evidence_mismatch', facts: '工具结果与本轮取证要求不匹配，当前没有可验证的数据。' },
         usage: totalUsage,
         toolCallsMade: 1,
         iterations: 1,
@@ -629,9 +629,10 @@ export async function runToolLoop(
       .split('\n')
       .filter((line) => line.trim() && line.length <= 400)
       .slice(0, 6);
-    const synthesisFallback = noDirectPayload && sourceLines.length
-      ? `自动整理失败，以下为已查询到的数据摘录：\n${sourceLines.join('\n')}`
-      : (noDirectPayload ? '[系统] 已完成查询，但结果为空，请稍后重试。' : '');
+    const synthesisFallback = noDirectPayload ? sourceLines.join('\n') : '';
+    const emptyNotice = noDirectPayload && !synthesisFallback
+      ? { kind: 'tool_empty_result', facts: '已经完成查询，返回的数据为空。' }
+      : undefined;
     const leadInput = reasoningInput(leadRole, {
       requiredTool: true,
       toolSelectionRequired: false,
@@ -656,14 +657,15 @@ export async function runToolLoop(
     } catch {
       // Only a real direct payload makes the LLM text optional.
       return {
-        text: synthesisFallback,
+        text: '',
+        notice: emptyNotice,
         usage: totalUsage,
         toolCallsMade,
         iterations,
         recommendToolCalled,
         images: collectedImages,
         deliverOnlyImages: collectedDeliverOnlyImages,
-        directContent: collectedDirectContent.join('\n\n'),
+        directContent: synthesisFallback || collectedDirectContent.join('\n\n'),
         toolCallsSkippedByCap: 0,
         hardCapReached: false,
         toolCallsMadeThisTurn: turnToolCallsMade(),
@@ -708,14 +710,15 @@ export async function runToolLoop(
     }
 
     return {
-      text: leadText || synthesisFallback,
+      text: leadText,
+      notice: leadText ? undefined : emptyNotice,
       usage: totalUsage,
       toolCallsMade,
       iterations,
       recommendToolCalled,
       images: collectedImages,
       deliverOnlyImages: collectedDeliverOnlyImages,
-      directContent: collectedDirectContent.join('\n\n'),
+      directContent: (!leadText && synthesisFallback) || collectedDirectContent.join('\n\n'),
       toolCallsSkippedByCap: 0,
       hardCapReached: false,
       toolCallsMadeThisTurn: turnToolCallsMade(),
@@ -882,7 +885,7 @@ export async function runToolLoop(
         return mergeEvidenceFallback();
       }
       return {
-        text: finalReplyText(response.text),
+        text: sanitizeToolReplyText(response.text),
         usage: totalUsage,
         toolCallsMade,
         iterations,
@@ -1019,15 +1022,17 @@ export async function runToolLoop(
         evidenceRequirementSatisfied = true;
       }
 
-      // Terminal deterministic reply: stop the loop immediately and deliver
-      // verbatim; the LLM never sees the result and cannot add claims.
+      // A terminal result ends tool execution. Only actual data is forwarded
+      // directly; known limitations are inputs to the status reply.
       if (result.final) {
         if (evidenceRequirement && !evidenceRequirementSatisfied && result.metadata?.terminal !== 'fallback_unavailable') {
           return mergeEvidenceFallback();
         }
-        const finalDirect = sanitizeDirectDeliveryContent(result.directContent || result.content);
+        const notice = terminalToolNotice(result);
+        const finalDirect = notice ? '' : sanitizeDirectDeliveryContent(result.directContent || result.content);
         return {
           text: '',
+          notice,
           usage: totalUsage,
           toolCallsMade,
           iterations,
@@ -1212,7 +1217,7 @@ export async function runToolLoop(
   }
 
   return {
-    text: finalReplyText(finalResponse.text),
+    text: sanitizeToolReplyText(finalResponse.text),
     usage: totalUsage,
     toolCallsMade,
     iterations,

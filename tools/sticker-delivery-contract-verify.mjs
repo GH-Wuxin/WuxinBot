@@ -37,7 +37,7 @@ const {
   reserveStickerDelivery,
 } = await import('../server/bot/stickers/delivery.ts?contract-verify');
 const { pickCodeSticker, pickSticker } = await import('../server/bot/stickers/index.ts?contract-verify');
-const { ensureStickerReplyFallback, stickerFailureFallback } = await import(
+const { stickerFailureFallback } = await import(
   '../server/bot/stickers/replyDelivery.ts?contract-verify'
 );
 const { parseStickerReply, resolveStickerReplyCapability } = await import(
@@ -355,9 +355,7 @@ try {
   // 6. A policy/gate rejection and a confirmed send failure both preserve a
   // required reply for image_only. Unknown send outcomes deliberately do not
   // retry, since the first request may already have landed.
-  assert.equal(ensureStickerReplyFallback('', ''), '收到。');
-  assert.equal(ensureStickerReplyFallback('', '[CQ:image,file=x]'), '');
-  assert.equal(stickerFailureFallback({ deliveredText: '', confirmedFailure: true, isLongReply: false }), '收到。');
+  assert.equal(stickerFailureFallback({ deliveredText: '', confirmedFailure: true, isLongReply: false }), null);
   assert.equal(stickerFailureFallback({ deliveredText: '必要回复', confirmedFailure: true, isLongReply: false }), '必要回复');
   assert.equal(stickerFailureFallback({ deliveredText: '', confirmedFailure: false, isLongReply: false }), null);
   assert.equal(stickerFailureFallback({ deliveredText: '', confirmedFailure: true, isLongReply: true }), null);

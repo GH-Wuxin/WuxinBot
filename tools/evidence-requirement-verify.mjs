@@ -201,7 +201,7 @@ await check('tool failures end explicitly instead of releasing hallucinated text
     },
   }));
   assert.equal(executorCalls, 2, 'one model attempt plus one deterministic fallback');
-  assert.equal(result.text, '查询失败：上游不可用');
+  assert.equal(result.notice?.facts, '查询失败：上游不可用');
   assert.equal(result.evidenceRequirementSatisfied, false);
   assert.equal(result.evidenceFallbackExecuted, true);
   assert.ok(!result.text.includes('FAKE'));
@@ -240,7 +240,7 @@ await check('a mismatched deterministic observation fails closed', async () => {
   }));
   assert.equal(result.evidenceRequirementSatisfied, false);
   assert.equal(result.evidenceFallbackExecuted, true);
-  assert.match(result.text, /取证要求不匹配/);
+  assert.match(result.notice?.facts || '', /取证要求不匹配/);
   assert.ok(!result.text.includes('SHOULD_NOT_SYNTHESIZE'));
 });
 
@@ -257,7 +257,7 @@ await check('exhausted shared budget refuses fallback and never calls the execut
   assert.equal(result.hardCapReached, true);
   assert.equal(result.evidenceRequirementSatisfied, false);
   assert.equal(result.evidenceFallbackExecuted, true);
-  assert.match(result.text, /没有执行|调用已达上限/);
+  assert.match(result.notice?.facts || '', /未执行|调用已达上限/);
   assert.ok(!result.text.includes('FAKE'));
 });
 
@@ -304,7 +304,7 @@ await check('two full malicious rounds consume the turn budget and cannot bypass
   assert.equal(result.toolCallsMadeThisTurn, AGENT_MAX_TOOL_CALLS_PER_TURN);
   assert.equal(result.evidenceRequirementSatisfied, false);
   assert.equal(result.evidenceFallbackExecuted, true);
-  assert.match(result.text, /没有执行|调用已达上限/);
+  assert.match(result.notice?.facts || '', /未执行|调用已达上限/);
 });
 
 await check('deterministic adversarial campaign preserves the invariant for 300 turns', async () => {
@@ -343,7 +343,7 @@ await check('deterministic adversarial campaign preserves the invariant for 300 
     assert.ok(executorCalls <= AGENT_MAX_TOOL_CALLS_PER_TURN, `seed ${seed}: executor overflow`);
     if (!result.evidenceRequirementSatisfied) {
       assert.equal(result.evidenceFallbackExecuted, true, `seed ${seed}: unsatisfied without fallback`);
-      assert.match(result.text, /失败|未执行|调用已达上限|安全校验/, `seed ${seed}: unsatisfied turn was not explicit`);
+      assert.match(result.notice?.facts || '', /失败|未执行|调用已达上限|安全校验|没有可验证/, `seed ${seed}: unsatisfied turn was not explicit`);
     }
     assert.ok(!result.text.includes('FAKE_'), `seed ${seed}: ungrounded answer escaped`);
   }

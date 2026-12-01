@@ -6,22 +6,29 @@ const { ensureStore, updateDb, readDb } = await import('../server/store.ts');
 const { processIncoming } = await import('../server/bot.ts');
 const { getReplyQueueStats } = await import('../server/bot/queue.ts');
 const { listRequestTraces } = await import('../server/requestTrace.ts');
+const { waitForBackgroundTasks } = await import('../server/backgroundTasks.ts');
 let mode = 'success';
 let releaseModel;
 let modelStarted;
 let calls = 0;
 const timers = [];
+const thinkingText = '我还在想这条。';
+const failedText = '刚才这条我没答出来。';
 const server = http.createServer((req, res) => {
-  req.resume();
+  let raw = '';
+  req.on('data', chunk => { raw += chunk; });
   req.on('end', () => {
     calls++;
+    const body = JSON.parse(raw);
+    const notice = body.messages?.some(message => String(message.content).includes('【Pippi 状态回复】'));
     const finish = () => {
       res.setHeader('Content-Type', 'application/json');
-      if (mode === 'failure') { res.writeHead(400); res.end('{"error":{"message":"injected model failure"}}'); return; }
-      res.end(JSON.stringify({ id: 'fixture', model: 'fixture-model', choices: [{ message: { role: 'assistant', content: '嗯，今天聊得挺开心的。' }, finish_reason: 'stop' }], usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 } }));
+      if (mode === 'failure' && !notice) { res.writeHead(400); res.end('{"error":{"message":"injected model failure"}}'); return; }
+      const content = notice ? (mode === 'failure' ? failedText : thinkingText) : '嗯，今天聊得挺开心的。';
+      res.end(JSON.stringify({ id: 'fixture', model: 'fixture-model', choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }], usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 } }));
     };
     if (mode === 'hold') { releaseModel = finish; modelStarted?.(); }
-    else timers.push(setTimeout(finish, 35));
+    else timers.push(setTimeout(finish, mode === 'late-notice' && notice ? 300 : notice ? 1 : 65));
   });
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -36,12 +43,20 @@ try {
   const delivered = [];
   let failedNotices = 0;
   const first = await processIncoming(event('notice-failure'), async (_event, text) => {
-    if (text.includes('正在')) { failedNotices++; throw new Error('notice rejected'); }
+    if (text.includes(thinkingText)) { failedNotices++; throw new Error('notice rejected'); }
     delivered.push(text);
   });
   assert.equal(first.replied, true); assert.equal(failedNotices, 1); assert.equal(delivered.length, 1);
   console.log('PASS processIncoming: failed slow notification does not kill/abort main reply');
 
+  mode = 'late-notice';
+  const lateSends = [];
+  await processIncoming(event('late-notice'), async (_event, text) => { lateSends.push(text); });
+  assert.equal((await waitForBackgroundTasks(1500)).drained, true);
+  assert.deepEqual(lateSends, ['嗯，今天聊得挺开心的。']);
+  console.log('PASS processIncoming: a generated progress notice cannot arrive after the final reply');
+
+  mode = 'success';
   updateDb(db => { db.settings.thinkingNoticeMode = 'off'; });
   const before = readDb().usage.totalTokens;
   let sends = 0;
@@ -55,7 +70,7 @@ try {
   const notices = [];
   const errorReply = await processIncoming(event('model-failure'), async (_event, text) => { notices.push(text); });
   assert.equal(errorReply.replied, false);
-  assert.equal(notices.length, 1); assert.match(notices[0], /未能完成/);
+  assert.equal(notices.length, 1); assert.ok(notices[0].includes(failedText));
   console.log('PASS processIncoming: model error gets exactly one bounded failure notice');
 
   mode = 'hold';

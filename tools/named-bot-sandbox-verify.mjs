@@ -31,7 +31,9 @@ const llmServer = http.createServer((req, res) => {
   req.on('end', () => {
     llmCalls++;
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    if (raw.includes('"tools"') && llmCalls === 1) {
+    const status = JSON.parse(raw).messages?.find(message => String(message.content).includes('【Pippi 状态回复】'))?.content || '';
+    const unavailableBot = ['雨沐', '猫猫', '消防栓', 'LazyBot'].find(name => status.includes('（' + name + '）'));
+    if (!status && raw.includes('"tools"') && llmCalls === 1) {
       res.end(JSON.stringify({
         id: 'c1', object: 'chat.completion', created: Date.now(), model: 'mock',
         choices: [{
@@ -48,7 +50,7 @@ const llmServer = http.createServer((req, res) => {
         usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
       }));
     } else {
-      const relay = raw.includes('无法确定要查询的 osu! 用户名')
+      const relay = unavailableBot ? '我这边现在叫不了' + unavailableBot + '。' : raw.includes('无法确定要查询的 osu! 用户名')
         ? '需要绑定：无法确定要查询的 osu! 用户名，请先使用 /w osu bind 绑定账号。'
         : '好的。';
       res.end(JSON.stringify({
@@ -71,13 +73,15 @@ const BOTS = ['yumu', 'kanon', 'hydrant', 'lazybot'].map((id, index) => ({
   enabled: true,
   commands: [{ name: 'bp', trigger: '/bp', description: 'best plays', params: [], returns: 'image' }],
 }));
+const ownerId = '900000021';
+const botId = '900000022';
 
 function setupFixture() {
   updateDb((db) => {
-    db.settings.ownerQq = 'REDACTED_QQ_001';
-    db.settings.selfQq = 'REDACTED_QQ_002';
+    db.settings.ownerQq = ownerId;
+    db.settings.selfQq = botId;
     db.settings.botNames = '小深,bot,pippi';
-    db.settings.llmProvider = 'deepseek';
+    db.settings.llmProvider = 'openai-compatible';
     db.settings.apiKey = 'fixture-key';
     db.settings.deepseekApiKey = 'fixture-key';
     db.settings.apiBaseUrl = `http://127.0.0.1:${llmPort}/v1`;
@@ -85,6 +89,9 @@ function setupFixture() {
     db.settings.enableAutoModel = false;
     db.settings.thinkingNoticeMode = 'off';
     db.settings.memoryEnabled = false;
+    db.settings.socialV2Enabled = false;
+    db.settings.pippiProgressReplies = false;
+    db.settings.levelUpNotifyEnabled = false;
     db.settings.osuSearchEnabled = false;
     db.settings.botRegistry = { updatedAt: new Date().toISOString(), bots: BOTS };
     db.osuBindings = {};
@@ -93,7 +100,7 @@ function setupFixture() {
     db.commandLogs = [];
     db.groups = [{
       groupId: 'test-group', name: '测试群', enabled: true,
-      mode: 'normal', maxPerHour: 50, cooldownSec: 0,
+      mode: 'mention', maxPerHour: 50, cooldownSec: 0,
     }];
   });
 }
@@ -105,8 +112,8 @@ async function send(text, userId = 'unbound-user') {
     source: 'gui', type: 'group',
     messageId: 'nb-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
     groupId: 'test-group', userId, nickname: 'Tester',
-    text: '[CQ:at,qq=REDACTED_QQ_002] ' + text,
-    atTargets: [], images: [], raw: {}
+    text: '[CQ:at,qq=' + botId + '] ' + text,
+    atTargets: [botId], images: [], raw: {}
   }, async () => {});
 }
 
@@ -139,8 +146,8 @@ for (const [label, botName, text] of [
     fail(label, `reply must name the requested bot: ${r.text}`);
     continue;
   }
-  if (llmCalls !== 0) {
-    fail(label, `guard must not call the LLM, got ${llmCalls}`);
+  if (llmCalls !== 1) {
+    fail(label, `guard must call the LLM once to author a status reply, got ${llmCalls}`);
     continue;
   }
   console.log(`SOURCE [${label}]: 「${text}」 → ${botName} named-bot guard (reason=${r.reason})`);
@@ -161,7 +168,7 @@ for (const [label, botName, text] of [
     continue;
   }
   if (!(r.text || '').includes('无法确定要查询的 osu! 用户名')) {
-    fail(label, `expected wuxin_internal binding error as source, got: ${r.text.slice(0, 120)}`);
+    fail(label, `expected wuxin_internal binding error as source, got: ${String(r.text || r.reason || '').slice(0, 120)}`);
     continue;
   }
   console.log(`SOURCE [${label}]: 「${text}」 → query_osu executed by wuxin_internal (reason=${r.reason || 'tool path'})`);

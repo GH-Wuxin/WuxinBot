@@ -4,7 +4,6 @@
 import { completeChat, thinkingParamsForLevel } from './llm.js';
 import { buildRewriteEntry, classifyTimeout, recordRewriteTelemetry, textChanged } from './rewriteTelemetry.js';
 import { updateDb } from '../store.js';
-import { modelSupportsVision } from './prompt.js';
 import { emptyTurnState, reasoningEnabledFor, reasoningInput } from './reasoningRouter.js';
 import { looksLikeToolCallMarkup, stripToolCallMarkup } from '../bots/guard.js';
 import { traceEvent } from '../requestTrace.js';
@@ -173,23 +172,6 @@ export function isWeirdReply(text) {
   return patterns.some((pattern) => pattern.test(value));
 }
 
-export function isIdentityQuestion(text) {
-  const value = String(text || '')
-    .replace(/\[CQ:at[^\]]+\]/g, '')
-    .replace(/[？?！!。.，,\s]+$/g, '')
-    .trim();
-  return /^(我是谁[啊呀呢]?|你知道我是谁吗|知道我是谁吗|认得我吗|你认识我吗|我是哪位|我是哪个)$/i.test(value);
-}
-
-export function neutralIdentityReply(event, settings = {}) {
-  const name = String(event.nickname || event.userId || '').trim() || String(event.userId || '这个账号');
-  const qq = String(event.userId || '').trim();
-  if (settings.ownerQq && qq && qq === String(settings.ownerQq)) {
-    return `你是 ${name}（QQ:${qq}），我这边识别为最高权限用户。`;
-  }
-  return qq ? `你是 ${name}（QQ:${qq}），我这边按这个昵称识别。` : `你是 ${name}，我这边按这个昵称识别。`;
-}
-
 export async function rewriteNormalReply(db, originalText, event, options = {}) {
   const { reasoningRouter, turnId, completeChatFn = completeChat, telemetryWriteFn } = options;
   const rewriteInput = reasoningInput('rewrite', { previousFastFailure: true });
@@ -283,19 +265,6 @@ export async function rewriteNormalReply(db, originalText, event, options = {}) 
     usage,
     telemetry,
   };
-}
-
-export function visualLimitationReply(event, db) {
-  const canSee = db ? modelSupportsVision(db) : false;
-  if (canSee) {
-    // Vision-capable model but didn't get images this round (temporary limitation)
-    if (event.text.includes('[表情') || event.text.includes('[图片]')) {
-      return '这轮我没有拿到可读的图片内容。你重新发图或简单描述一下，我再接着聊。';
-    }
-    return '这轮我没有拿到可读的媒体内容。你描述一下内容，我可以继续接。';
-  }
-  // Text-only model: be honest about the permanent limitation
-  return '我是文字模式，看不了图片和表情包。你可以用文字描述一下内容，我继续接。';
 }
 
 export async function sendForwardText(sendMessage, event, title, text) {

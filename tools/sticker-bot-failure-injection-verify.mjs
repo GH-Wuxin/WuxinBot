@@ -8,9 +8,6 @@ process.env.PIPPI_AGENT_RUNTIME_MODE = 'legacy';
 assertNotProduction(dataDir);
 
 const { ensureStore, readDb, updateDb } = await import('../server/store.ts');
-const { stickerFailureNotice: stickerFailureNoticeForTest } = await import(
-  '../server/bot/stickers/replyDelivery.ts?sticker-bot-failure-verify'
-);
 const { processIncoming } = await import('../server/bot.ts?sticker-bot-failure-verify');
 const { getStickerDeliveryState, getStickerDeliveryStats } = await import(
   '../server/bot/stickers/delivery.ts?sticker-bot-failure-verify'
@@ -20,6 +17,7 @@ let llmRequests = 0;
 let llmReplyEnvelope = { reply: '', mode: 'image_only', sticker_id: 'hello' };
 let failureRewriteText = '这会儿发不了图，晚点再试。';
 const failureRewriteRequests = [];
+const authoredTextFallback = '嗯，我懂你说的。';
 let timeoutServer;
 let failureServer;
 const llmServer = http.createServer((req, res) => {
@@ -30,11 +28,11 @@ const llmServer = http.createServer((req, res) => {
     const body = JSON.parse(raw || '{}');
     const stickerProtocolEnabled = body.response_format?.type === 'json_object'
       && body.messages?.some(message=>message.role==='system'&&String(message.content).includes('【最终回复格式】'));
-    const failureRewrite = !stickerProtocolEnabled
-      && body.messages?.some((message) => message.role === 'user' && String(message.content).startsWith('失败原因：'));
+    const status = body.messages?.find(message => String(message.content).includes('【Pippi 状态回复】'))?.content || '';
+    const failureRewrite = status.includes('用户明确请求过这张图') || status.includes('正文已经送达');
     if (failureRewrite) failureRewriteRequests.push(body.messages);
     const content = stickerProtocolEnabled ? JSON.stringify(llmReplyEnvelope)
-      : failureRewrite ? failureRewriteText : '收到。';
+      : failureRewrite ? failureRewriteText : authoredTextFallback;
     const response = {
       id: `sticker-fixture-${llmRequests}`,
       object: 'chat.completion',
@@ -130,7 +128,7 @@ try {
   );
   assert.equal(gateResult.replied, true);
   assert.equal(gateSends.length, 1);
-  assert.equal(gateSends[0], '收到。');
+  assert.equal(gateSends[0], authoredTextFallback);
   assert.equal(gateSends[0].includes('[CQ:image'), false);
   assert.equal(getStickerDeliveryStats({ nowMs: Date.now() }).counters.byGroup['sticker-gate-group'].eligibleReplies, 1);
 
@@ -146,7 +144,7 @@ try {
     },
   );
   assert.equal(disabledResult.replied, true);
-  assert.deepEqual(disabledSends, ['收到。']);
+  assert.deepEqual(disabledSends, [authoredTextFallback]);
   assert.equal(getStickerDeliveryState().records.length, 0);
 
   // Confirmed image failure: the first image send fails with a definitive
@@ -173,7 +171,7 @@ try {
   assert.equal(imageAttemptCount, 1);
   assert.equal(failureSends.length, 2);
   assert.equal(failureSends[0].includes('[CQ:image'), true);
-  assert.equal(failureSends[1], '收到。');
+  assert.equal(failureSends[1], authoredTextFallback);
   const state = getStickerDeliveryState();
   assert.equal(state.records.at(-1).outcome, 'confirmed_failure');
   assert.equal(state.counters.confirmedFailure, 1);
@@ -246,7 +244,7 @@ try {
   assert.equal(requestedLongSends[0], 'Wuxin 回复', '正文先走 forward 路径');
   assert.equal(requestedLongSends[1].includes('[CQ:image'), true);
   assert.equal(requestedLongSends[1].includes('给你这张'), true);
-  assert.equal(requestedLongSends[2], '表情那张没发出去', '正文已送达时只能提示图片没发出去');
+  assert.equal(requestedLongSends[2], failureRewriteText, '正文已送达时只能提示图片没发出去');
   assert.equal(requestedLongSends.filter((text) => text === 'Wuxin 回复').length, 1, '正文转发不能重发');
   assert.equal(requestedLongSends.filter((text) => text.includes(requestedLongBody)).length, 0, '正文不能出现在任何补发里');
   const requestedLongHistory = assistantMessagesFor('sticker-long-requested-message');
@@ -308,7 +306,7 @@ try {
   assert.equal(mixedSends[0].includes('先检查文件路径'), true, '带图消息应含独立正文');
   assert.equal(mixedSends[1].includes('给你这张'), false, '失败回退不得重发附文');
   assert.equal(mixedSends[1].includes('先检查文件路径'), true, '独立正文必须完整保留');
-  assert.equal(mixedSends[1].includes('这张没发出去'), true, '明确索图失败要说清楚');
+  assert.equal(mixedSends[1].includes(failureRewriteText), true, '明确索图失败要说清楚');
 
   // 可选配图（reaction）失败：正文保留，但不该反过来打扰用户。
   llmReplyEnvelope = {
@@ -384,22 +382,9 @@ try {
       return { outcome: 'confirmed_success', messageId: 3 };
     },
   );
-// 失败提示本身要有断言，但断言不能把字符串写死 —— 那会把「提示带不带图」这种
-// 表现细节变成契约。这里检验的是意图：提示发出去了，而且是 service_down 那张
-// （gate=code 的状态图，走 withSticker 不经过 LLM）。其余断言不变：失败不得
-// 触碰贴纸预算（records 为空、eligibleReplies 为 0）。
-const FAILURE_NOTICE = '[系统] 这次查询或回复未能完成，请稍后重试。';
-function assertFailureNotice(sends, label) {
-  assert.equal(sends.length, 1, label + ' 应当只发一条');
-  assert.ok(sends[0].startsWith(FAILURE_NOTICE), label + ' 首行应是失败提示，实际: ' + sends[0]);
-  // 只断言「附的是 service_down 组里的图」，不断言具体文件名 ——
-  // 那一组现在有 8 张差分，写死 pippi_service_down.png 会在拆组时误报。
-  assert.ok(sends[0].includes('pippi_service_down'), label + ' 应当附 service_down 组的图，实际: ' + sends[0]);
-}
-
   const timeoutElapsedMs = Date.now() - timeoutStartedAt;
   assert.equal(timeoutResult.replied, false);
-  assertFailureNotice(timeoutSends, '超时兜底');
+  assert.deepEqual(timeoutSends, [], 'a timed-out provider cannot author a notice');
   assert.equal(getStickerDeliveryState().records.length, 0);
   assert.equal(getStickerDeliveryStats().counters.eligibleReplies, 0);
   assert.ok(timeoutElapsedMs < 60_000, `bot timeout fallback exceeded bound: ${timeoutElapsedMs}ms`);
@@ -425,7 +410,7 @@ function assertFailureNotice(sends, label) {
     async (_event, text) => { directFailureSends.push(String(text || '')); return { outcome: 'confirmed_success', messageId: 4 }; },
   );
   assert.equal(directFailureResult.replied, false);
-  assertFailureNotice(directFailureSends, '被 @ 时模型失败');
+  assert.deepEqual(directFailureSends, [], 'an unavailable provider does not force a canned notice');
 
   const naturalFailureSends = [];
   const naturalFailureResult = await processIncoming(
@@ -445,19 +430,20 @@ function assertFailureNotice(sends, label) {
   llmReplyEnvelope = { reply: '', sticker_use: 'requested', mode: 'image_only', sticker_id: 'hello' };
   configurePolicy([]);
   const rejectedSends = [];
+  const previousFailureNotices = failureRewriteRequests.length;
   await processIncoming(
     event('sticker-send-group', 'sticker-requested-rejected-message'),
     async (_event, text) => { rejectedSends.push(String(text || '')); return { outcome: 'confirmed_success', messageId: 51 }; },
   );
   assert.equal(rejectedSends.length, 1, '明确要图但被策略拒绝：应当有且只有一条回退');
-  assert.equal(failureRewriteRequests.length, 1, '策略拒绝后应调用模型改写失败说明');
-  assert.ok(failureRewriteRequests[0].some((message) => String(message.content).includes('这个群没有开启表情包发送')),
+  assert.equal(failureRewriteRequests.length, previousFailureNotices + 1, '策略拒绝后应调用模型改写失败说明');
+  assert.ok(failureRewriteRequests.at(-1).some((message) => String(message.content).includes('这个群没有开启表情包发送')),
     '改写请求必须包含实际拒绝原因');
   assert.equal(rejectedSends[0], failureRewriteText, '应发送模型改写的失败说明，而不是旧版固定话术');
   assert.equal(rejectedSends[0].includes('收到。'), false, '不该用一句「收到。」盖过没发出去这件事');
   assert.equal(rejectedSends[0].includes('[CQ:image'), false, '被拒绝时不该有图');
 
-  // 没有可用改写时，固定失败说明仍必须兜底，不能退回「收到。」。
+  // No model-authored content means no outbound notice.
   failureRewriteText = '';
   configurePolicy([]);
   const emptyRewriteSends = [];
@@ -466,7 +452,7 @@ function assertFailureNotice(sends, label) {
     async (_event, text) => { emptyRewriteSends.push(String(text || '')); return { outcome: 'confirmed_success', messageId: 52 }; },
   );
   assert.ok(failureRewriteRequests.length > 1, '必须实际走过空改写路径');
-  assert.deepEqual(emptyRewriteSends, ['这张没发出去']);
+  assert.deepEqual(emptyRewriteSends, []);
   failureRewriteText = '这会儿发不了图，晚点再试。';
 
   // 有图待发但发送确认失败：只能说一次，不能「收到。」和「这张没发出去」各来一句。
@@ -482,31 +468,10 @@ function assertFailureNotice(sends, label) {
       throw error;
     },
   );
-  assert.equal(pureFailureSends.some((text) => text.includes('这张没发出去')), true,
+  assert.equal(pureFailureSends.filter((text) => text.includes(failureRewriteText)).length === 1, true,
     '纯图请求发送失败必须说明，实际: ' + JSON.stringify(pureFailureSends));
   assert.equal(pureFailureSends.some((text) => text.includes('收到。')), false,
     '不能说两句：既有占位句又有实话');
-
-  // 长正文已交付、随后配图失败这一条路径，没有自动化用例。
-  //
-  // 原因是用例没法把 isLongReply 稳定置真：这条事件会走一次升级改写，改写结果会
-  // 覆盖掉注入的正文，于是始终落回「正文与图同一条」的分支。硬凑会把用例变成在
-  // 测改写通道，而不是在测收尾。
-  //
-  // 所以这里只锁住措辞契约（措辞定义了却没人调用，正是这个 bug 的形态），
-  // 分支本身靠代码审查：bot.ts 长正文分支的内层 catch 里已经补了这条通知。
-  assert.equal(stickerFailureNoticeForTest({ explicitRequest: true, bodyDelivered: true }), '表情那张没发出去',
-    '正文已交付时的措辞必须是这一句');
-  assert.equal(stickerFailureNoticeForTest({ explicitRequest: true, bodyDelivered: false }), '这张没发出去',
-    '正文未交付时说的是另一句');
-  assert.equal(stickerFailureNoticeForTest({ explicitRequest: false, bodyDelivered: false }), '',
-    '自己加的图失败不该打扰用户');
-  // The requested-long-reply case above is the behavioral guard for the
-  // explicit-request/body-delivered branch: bodyDelivered=true produces
-  // "表情那张没发出去". The earlier short mixed case is the bodyDelivered=false
-  // guard and produces "这张没发出去". Keep both as behavior rather than
-  // reading a source string, so moving either branch out of bot.ts does not
-  // weaken the proof.
 
   console.log(JSON.stringify({
     ok: true,
@@ -518,8 +483,8 @@ function assertFailureNotice(sends, label) {
     captionOptionalFailure: 'own reaction failure stays silent',
     confirmedFailure: 'one image attempt + one text fallback; reservation released',
     unknownOutcome: 'one image attempt; no retry; budget retained',
-    modelTimeout: `system fallback only; no sticker reservation (${timeoutElapsedMs}ms)`,
-    naturalFailure: 'silent; direct @ failure notice retained',
+    modelTimeout: `unavailable model; no fixed text or sticker reservation (${timeoutElapsedMs}ms)`,
+    naturalFailure: 'silent during provider outage in direct and ambient turns',
   }, null, 2));
 } finally {
   await new Promise((resolve) => llmServer.close(resolve));

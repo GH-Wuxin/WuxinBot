@@ -17,6 +17,9 @@ const upstreamErrorText = 'DRAW_TEST_PROVIDER_ERROR_SHOULD_NOT_BE_IN_TRACE';
 const calls = { chat: [], images: [], qq: [], media: [] };
 const nativeFetch = globalThis.fetch;
 let plan;
+let modelReply;
+const drawAcknowledgement = '我先把这张排上，出图再来回你。';
+const drawStatusReply = '这次的画图请求没完成，我没有换个版本继续画。';
 let delayedGeneration;
 let imageResponseStatus = 200;
 let nextMessage = 6000;
@@ -31,14 +34,25 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
 // not an accidental production API charge or QQ message.
 globalThis.fetch = async (input, init) => {
   const address = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
-  if (address.origin === 'https://api.openai.com' && /\/v1\/(?:responses|chat\/completions)$/.test(address.pathname)) {
+  const openAiChat = address.origin === 'https://api.openai.com' && ['/v1/responses', '/v1/chat/completions'].includes(address.pathname);
+  const deepSeekChat = address.origin === 'https://api.deepseek.com' && ['/chat/completions', '/v1/chat/completions'].includes(address.pathname);
+  if (openAiChat || deepSeekChat) {
     const request = JSON.parse(init.body);
     calls.chat.push(request);
     const { model } = request;
-    const tool = plan === undefined ? undefined : {
+    const status = JSON.stringify(request).includes('【Pippi 状态回复】');
+    const tool = plan === undefined || status ? undefined : {
       id: 'draw-call', name: 'Draw', arguments: JSON.stringify(plan), type: 'function',
     };
-    const publicText = tool ? '' : '可以做成白底，不过原配色也不错。';
+    const publicText = tool ? '' : status ? drawStatusReply : modelReply || '可以做成白底，不过原配色也不错。';
+    if (request.stream) {
+      const chunk = { id: 'stream-fixture', model,
+        choices: [{ index: 0, delta: { content: publicText }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 100, completion_tokens: 30, total_tokens: 130 } };
+      return new Response('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n', {
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    }
     if (address.pathname.endsWith('/responses')) {
       return json({ id: 'response-fixture', status: 'completed', model,
         output: tool ? [{ type: 'function_call', call_id: 'draw-call', name: tool.name, arguments: tool.arguments, status: 'completed' }] :
@@ -81,6 +95,7 @@ globalThis.fetch = async (input, init) => {
 process.env.PIPPI_DRAW_OPENAI_API_KEY = 'draw-test-key';
 const { ensureStore, updateDb, readDb } = await import('../server/store.ts');
 const { handleOneBotEvent } = await import('../server/onebot.ts');
+const { processIncoming } = await import('../server/bot.ts');
 const { waitForBackgroundTasks } = await import('../server/backgroundTasks.ts');
 const { listRequestTraces } = await import('../server/requestTrace.ts');
 const { buildPippiDrawCapability, isAllowedDrawAttachmentUrl, reservePippiDraw } = await import('../server/bot/pippiDraw.ts');
@@ -113,7 +128,8 @@ const emit = (id, group, text, extra = []) => handleOneBotEvent({
 const img = url => ({ type: 'image', data: { url } });
 const quoted = id => ({ type: 'reply', data: { id: String(id) } });
 const reset = (next) => {
-  plan = next;
+  plan = next === undefined ? undefined : { acknowledgement: drawAcknowledgement, ...next };
+  modelReply = undefined;
   delayedGeneration = undefined;
   quoteResult = undefined;
   imageResponseStatus = 200;
@@ -152,7 +168,7 @@ test('natural-language OneBot entry: one LLM call, default 2.6, message pipeline
     assert.equal(result.result.replied, true);
     assert.equal(calls.chat.length, 1, 'no separate rewriting, classifier or post-Draw synthesis');
     assert.equal(calls.qq.length, 1);
-    assert.match(calls.qq[0].message, /^\[CQ:reply,id=1010\].*排上了/);
+    assert.equal(calls.qq[0].message, '[CQ:reply,id=1010]' + drawAcknowledgement);
     await waitFor(() => calls.images.length === 1);
     assert.equal(calls.images[0].path, '/v1/images/generations');
     assert.equal(calls.images[0].args.model, 'gpt-image-2.6-sunburst');
@@ -182,6 +198,60 @@ test('natural-language OneBot entry: one LLM call, default 2.6, message pipeline
   assert.deepEqual(await fs.readFile(location), png);
   await emit(1010, GROUP_ON, '重复推送同一条');
   assert.equal(calls.images.length, 1);
+});
+
+test('DeepSeek passes draw availability as a fact and leaves the response to the model', async () => {
+  const { llmProvider, apiBaseUrl, apiKey, model, socialV2Enabled, pippiProgressReplies } = readDb().settings;
+  try {
+    for (const [id, provider, endpoint, request, authoredReply] of [
+      [1090, 'deepseek', 'https://api.deepseek.com', '画只猫给我', '我这会儿用的是 DeepSeek，今天画不了猫啦。'],
+      [1091, 'openai-compatible', 'https://api.deepseek.com/v1', '把这张图改成白底', '这回接的是 DeepSeek，图我没法直接改。'],
+    ]) {
+      updateDb(db => Object.assign(db.settings, {
+        llmProvider: provider, apiBaseUrl: endpoint, deepseekApiBaseUrl: endpoint,
+        apiKey: 'chat-test-key', deepseekApiKey: 'chat-test-key', model: 'deepseek-chat',
+        socialV2Enabled: false, pippiProgressReplies: false,
+      }));
+      reset(undefined);
+      modelReply = authoredReply;
+      await emit(id, GROUP_ON, request, id === 1091 ? [img('https://gchat.qpic.cn/example')] : []);
+      assert.equal(calls.chat.length, 1);
+      assert.ok(JSON.stringify(calls.chat[0]).includes('当前使用 DeepSeek 对话通道'));
+      assert.ok(JSON.stringify(calls.chat[0]).includes('本轮没有生图任务排队'));
+      assert.ok(!calls.chat[0].tools?.some(tool => tool.function?.name === 'Draw'));
+      assert.equal(calls.qq.length, 1);
+      assert.ok(calls.qq[0].message.endsWith(authoredReply));
+      assert.equal(calls.images.length, 0);
+      assert.equal(calls.media.length, 0);
+    }
+    reset(undefined);
+    modelReply = '浅灰做底也会很好看。';
+    await emit(1092, GROUP_ON, '这张换白底好看吗？');
+    assert.ok(calls.qq[0].message.endsWith(modelReply));
+    assert.equal(calls.images.length, 0);
+
+    reset(undefined);
+    modelReply = '我这会儿只能跟你聊画法，出图得换个通道。';
+    const preview = await processIncoming({ source: 'gui', type: 'group', groupId: String(GROUP_ON), userId: 'preview-fixture',
+      messageId: 'preview-deepseek', nickname: 'fixture', text: 'pippi，现在能画图吗？', atTargets: [], images: [], raw: {} });
+    assert.equal(preview.text, modelReply);
+    assert.equal(calls.chat.length, 1);
+    assert.ok(JSON.stringify(calls.chat[0]).includes('当前使用 DeepSeek 对话通道'));
+    assert.equal(calls.qq.length, 0);
+  } finally {
+    updateDb(db => Object.assign(db.settings, { llmProvider, apiBaseUrl, apiKey, model, socialV2Enabled, pippiProgressReplies }));
+  }
+});
+
+test('a Draw call from an actual DeepSeek fallback cannot enqueue work', () => {
+  const db = readDb();
+  const event = { type: 'group', source: 'onebot', groupId: GROUP_ON, userId: REQUESTER, messageId: '1093', socialDirect: true };
+  assert.ok(buildPippiDrawCapability(db, event)?.tool);
+  const outcome = reservePippiDraw(db, event, { id: 'fallback-call', type: 'function',
+    function: { name: 'Draw', arguments: JSON.stringify({ prompt: fixturePrompt }) },
+  }, true, async () => assert.fail('a blocked draw may not send'), 'deepseek');
+  assert.equal(outcome.result.error, 'draw_deepseek_unavailable');
+  assert.equal(outcome.reservation, undefined);
 });
 
 test('self-portrait uses bundled exact 6820; reference-only requests go to edits', async () => {
@@ -250,7 +320,7 @@ test('unknown versions, unverified quotes, arbitrary local paths and non-CDN URL
   reset({ prompt: fixturePrompt, model: 'third-party-model' });
   await emit(1050, GROUP_ON, '用随便什么版本画');
   assert.equal(calls.images.length, 0);
-  assert.match(calls.qq[0].message, /没有替你换模型/);
+  assert.ok(calls.qq[0].message.endsWith(drawStatusReply));
   reset({ prompt: fixturePrompt, targets: ['quoted:1'] });
   quoteResult = { message_id: 9901, message_type: 'group', group_id: GROUP_OFF, sender: { user_id: 100 },
     message: [img('https://gchat.qpic.cn/other-group')] };
@@ -295,6 +365,6 @@ test('unsupported model response is never retried or silently downgraded', async
   await emit(1070, GROUP_ON, '用2.5 Flare试试');
   assert.equal((await waitForBackgroundTasks(4000)).drained, true);
   assert.deepEqual(calls.images.map(x => x.args.model), ['gpt-image-2.5-flare']);
-  assert.match(calls.qq[1].message, /没有自动换模型/);
+  assert.ok(calls.qq[1].message.endsWith(drawStatusReply));
   assert.ok(!JSON.stringify(listRequestTraces()).includes(upstreamErrorText));
 });

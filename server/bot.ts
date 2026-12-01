@@ -9,7 +9,7 @@ import { chatAdmissionReason, replyLimitReason, conversationContext } from './bo
 import { isSystemOwner } from './bot/social/state.js';
 import { assessSocialTurn, assessSocialParticipation, revalidateSocialReply, socialDeliveryGuard, socialEntryAllowed, socialTurnTimeline, waitForSocialContinuation, recordSocialDecision, prepareCombinedSocialTurn, applyCombinedSocialTurn } from './bot/social/runtime.js';
 import { captureSocialReflection, queueSocialReflection } from './bot/social/reflection.js';
-import { sendOptionalNotice } from './bot/notice.js';
+import { generatePippiNotice, sendOptionalNotice } from './bot/notice.js';
 import { createReplyProgress, shouldUseReplyProgress, stagedReplySegments, completeWithReplyProgress } from './bot/replyProgress.js';
 import { withLlmTurnPolicy, assertLlmTurnActive } from './llmPolicy.js';
 import { defaultPrompt, readDb, updateDb, nowIso } from './store.js';
@@ -69,10 +69,7 @@ import {
   replyToCurrentMessageOptions,
   isWeirdReply,
   rewriteNormalReply,
-  visualLimitationReply,
   sendForwardText,
-  isIdentityQuestion,
-  neutralIdentityReply,
   normalReplyRewriteSkipReason
 } from './bot/reply.js';
 import { buildRewriteEntry, recordRewriteTelemetry } from './bot/rewriteTelemetry.js';
@@ -157,10 +154,8 @@ import {
   type StickerDeliveryOutcome,
 } from './bot/stickers/delivery.js';
 import {
-  ensureStickerReplyFallback,
   stickerFailureFallback,
-  stickerFailureInstruction,
-  stickerFailureNotice,
+  stickerFailureReasonText,
 } from './bot/stickers/replyDelivery.js';
 import { resolveMemberNames } from './bot/memberDirectory.js';
 import { conversationGuidance } from './bot/conversationPreparation.js';
@@ -174,7 +169,6 @@ import {
   compactDirectToolLead,
   decideReply,
   escapeCqParam,
-  levelUpFallback,
   oneBotToInternal,
   recordStickerReplyCapabilityWarning,
   replyTargetMetadata,
@@ -510,13 +504,11 @@ async function processIncomingInner(event, sendMessage = undefined) {
             );
             const { completeChat } = await import('./bot/llm.js');
             const resp = tokenSaving(liveDb) ? { text: '' } : await completeChat(readDb(), { messages: [{ role: 'user', content: congratsPrompt }], temperature: 0.9, maxTokens: 60, label: '升级短语' });
-            const congratsText = sanitizeReply(
-              resp.text?.trim() || levelUpFallback(oldPp, newPp, realPp),
-              liveDb.settings,
-            );
+            const congratsText = sanitizeReply(resp.text, liveDb.settings);
+            if (!congratsText) return;
             updateDb((draft) => {
               draft.pendingLevelUps = draft.pendingLevelUps || {};
-              draft.pendingLevelUps[String(event.userId)] = { text: congratsText, at: nowIso() };
+              draft.pendingLevelUps[String(event.userId)] = { text: congratsText, at: nowIso(), authoredBy: 'llm' };
               // Keep the queue bounded: drop the oldest when oversized.
               const keys = Object.keys(draft.pendingLevelUps);
               if (keys.length > 200) {
@@ -628,18 +620,40 @@ async function generateConversationReply(event, sendMessage, decision) {
   let modelStageStarted = false;
   let deliveryStarted = false;
   let drawReservation: DrawReservation | undefined;
-  let drawToolReply: string | undefined;
+  let drawOutcome: ReturnType<typeof reservePippiDraw> | undefined;
+  const statusController = new AbortController();
+  const stopStatusNotices = () => {
+    if (thinkingTimer) clearTimeout(thinkingTimer);
+    if (waitUpTimer) clearTimeout(waitUpTimer);
+    statusController.abort();
+  };
+  const respondToStatus = async (kind: string, facts: string, stickerKey?: string) => {
+    modelStageStarted = true;
+    const text = await generatePippiNotice(readDb(), { kind, facts, context: event.text });
+    const guard = socialDeliveryGuard(readDb(), event);
+    if (!text || guard || isReplyProcessAborted()) return { replied: false, reason: guard || kind };
+    const sticker = stickerKey ? pickCodeSticker(stickerKey) : undefined;
+    deliveryStarted = true;
+    if (sendReadingReply) await sendReadingReply(event, sticker ? withSticker(text, sticker.id) : text, replyToCurrentMessageOptions(event, {
+      originModule: 'notice',
+      ...sourceDetails({module:'conversation',operation:kind,producer:'llm'},
+        {code:kind,description:'模型按本轮实际状态给出反馈。',audience:'requester'},event),
+    }));
+    updateDb((draft) => {
+      recordAssistantContext(draft, { id: crypto.randomUUID(), requestId: currentRequestTraceId(), ...replyTargetMetadata(event),
+        role: 'assistant', type: event.type, groupId: event.groupId, userId: 'bot', nickname: '机器人', content: text, inContext: true, createdAt: nowIso() });
+      draft.usage.replies += 1;
+    });
+    return { replied: true, text, segments: [text], reason: kind };
+  };
   try {
     if (decision.visualLimitation) {
-      const text = visualLimitationReply(event, readDb());
-      deliveryStarted = true;
-      const segments = await sendReplySegments(sendMessage, event, text);
-      updateDb((draft) => {
-        recordAssistantContext(draft, { id: crypto.randomUUID(), requestId: currentRequestTraceId(), ...replyTargetMetadata(event),
-          role: 'assistant', type: event.type, groupId: event.groupId, userId: 'bot', nickname: '机器人', content: text, inContext: true, createdAt: nowIso() });
-        draft.usage.replies += Math.max(1, segments.length);
-      });
-      return { replied: true, text, segments, reason: decision.reason };
+      const db = readDb();
+      const drawStatus = buildPippiDrawCapability(db, event);
+      const visionFacts = modelSupportsVision(db)
+        ? '本轮没有收到可读的图片或媒体内容。用户可重新发送或描述内容。'
+        : '当前模型无法读取图片和表情包。用户可用文字描述。';
+      return await respondToStatus('visual_limitation', drawStatus && !drawStatus.tool ? visionFacts + '\n' + drawStatus.prompt : visionFacts);
     }
     // Confirmed sends are already visible. Only an explicit inspect_message
     // request for unfinished semantic detail waits on that specific observation.
@@ -681,7 +695,7 @@ async function generateConversationReply(event, sendMessage, decision) {
       osuCapability: osuDataIntent?.args?.capability || '',
       namedBotId: namedBotRequest?.botId || '',
     });
-    let namedBotDowngradeNotice = '';
+    let namedBotDowngrade = '';
 
     // If the user explicitly named a bot (猫猫/雨沐/etc.) AND asked for recent
     // data with a truly-supported selector, carry the bot choice into the
@@ -711,35 +725,19 @@ async function generateConversationReply(event, sendMessage, decision) {
           recommend: '谱面推荐',
         };
         const capabilityLabel = capabilityLabels[osuDataIntent.args.capability] || 'osu 数据查询';
-        namedBotDowngradeNotice =
-          `[系统] 你点名的「${namedBotRequest.botName}」暂不支持在“${capabilityLabel}”中指定；` +
-          '本次查询已降级为 Wuxin 内部数据，结果照常给出。';
+        namedBotDowngrade = `「${namedBotRequest.botName}」不能执行本次${capabilityLabel}，本轮改由 Wuxin 的内部查询处理。回复时说明实际的查询来源。`;
       }
     }
 
-    // Surface the degradation immediately instead of silently executing a
-    // plain internal query_osu. The internal result still follows this notice.
-    if (namedBotDowngradeNotice) {
-      if (sendMessage) await sendMessage(event, namedBotDowngradeNotice, sourceDetails({module:'conversation',operation:'executor_fallback_notice'},
-        {code:'requested_executor_unavailable',description:'点名的外部 Bot 不支持本次查询，实际切换到备用处理前告知请求者。',audience:'requester'},event));
-      updateDb((draft) => {
-        recordAssistantContext(draft, { id: crypto.randomUUID(), ...replyTargetMetadata(event), role: 'assistant', type: event.type, groupId: event.groupId, userId: 'bot', nickname: '机器人', content: namedBotDowngradeNotice, inContext: true, createdAt: nowIso() });
-        draft.usage.replies += 1;
-      });
-    }
+    if (namedBotDowngrade && messages[0]?.role === 'system') messages[0].content += '\n\n' + namedBotDowngrade;
 
     // ── Named-bot invocation guard ──
     // User explicitly names a bot to do something (用猫猫查…、调用LazyBot). Without
     // a real Harness adapter we must NOT impersonate the bot via query_osu and must
     // NOT run a web search. Reply honestly exactly once.
     if (namedBotRequest && !osuDataIntent) {
-      const replyText = `${namedBotRequest.botName}目前没有接入 Harness 的真实调用通道。无心内部 osu! 查询可以提供类似数据。`;
-      if (sendMessage) await sendMessage(event, replyText);
-      updateDb((draft) => {
-        recordAssistantContext(draft, { id: crypto.randomUUID(), ...replyTargetMetadata(event), role: 'assistant', type: event.type, groupId: event.groupId, userId: 'bot', nickname: '机器人', content: replyText, inContext: true, createdAt: nowIso() });
-        draft.usage.replies += 1;
-      });
-      return { replied: true, text: replyText, reason: 'named_bot_no_adapter' };
+      return await respondToStatus('named_bot_no_adapter',
+        `当前无法调用用户点名的 Bot（${namedBotRequest.botName}）。内部 osu! 功能可另行查询，当前未执行查询。`);
     }
 
     // Natural replies decide an optional sticker only in their final model
@@ -770,13 +768,14 @@ async function generateConversationReply(event, sendMessage, decision) {
     const osuSearchEnabled = !savingMode && isOsuSearchAvailable(liveDb);
     // Only the active, ordinary chat turn gets this capability; explicit osu
     // data routes retain their existing required-evidence/command behavior.
-    const draw = sendMessage && !osuDataIntent && !namedBotRequest ? buildPippiDrawCapability(liveDb, event) : null;
-    if (draw) {
-      responseOptions.maxTokens = Math.max(responseOptions.maxTokens || 0, 4096);
+    const draw = !osuDataIntent && !namedBotRequest ? buildPippiDrawCapability(liveDb, event) : null;
+    const drawTool = sendMessage ? draw?.tool : undefined;
+    if (draw && (drawTool || !draw.tool)) {
+      if (drawTool) responseOptions.maxTokens = Math.max(responseOptions.maxTokens || 0, 4096);
       if (messages[0]?.role === 'system') messages[0].content += '\n\n' + draw.prompt;
     }
     const toolsForTurn = [
-      ...(draw ? [draw.tool] : []),
+      ...(drawTool ? [drawTool] : []),
       ...botTools,
       ...(osuSearchEnabled ? buildOsuSearchTools() : []),
       ...(!savingMode ? buildIntrospectionTools() : []),
@@ -793,18 +792,17 @@ async function generateConversationReply(event, sendMessage, decision) {
     modelStageStarted = true;
     const thinkingMode = liveDb.settings.thinkingNoticeMode || 'slow';
     const thinkingDelay = Number(liveDb.settings.thinkingNoticeDelayMs || 3000);
-    let thinkingSent = false;
-
-    // 图由代码直接触发（pickSticker + withSticker），不经过 LLM —— 「正在查询」这类提示
-    // 发生在 LLM 还没出声的时候（实测 /w info 要 40~70 秒），本来就不可能有 LLM 文案。
-    // thinking 是 4 张的池，这里随机取一张。
-    const sendThinking = async (text, stickerKey = 'thinking') => {
-      if (thinkingSent || !sendMessage) return;
-      thinkingSent = true;
-      const picked = pickCodeSticker(stickerKey);
-      await sendMessage(event, picked ? withSticker(text, picked.id) : text, { originModule: 'notice',
-        ...sourceDetails({module:'thinking_notice',operation:stickerKey},
-          {code:'generation_in_progress',description:'回复任务仍在生成或查询，按当前提示设置发送过程状态。',audience:'requester'},event)});
+    const sendThinking = (facts: string, stickerKey = 'thinking') => {
+      if (!sendMessage || statusController.signal.aborted) return;
+      void runBackgroundTask('reply.thinking-notice', async () => {
+        const signal = statusController.signal;
+        const text = await generatePippiNotice(readDb(), { kind: stickerKey, facts, context: event.text, signal });
+        if (!text || signal.aborted || isReplyProcessAborted() || socialDeliveryGuard(readDb(), event)) return;
+        const picked = pickCodeSticker(stickerKey);
+        await sendOptionalNotice(() => sendMessage(event, picked ? withSticker(text, picked.id) : text, { originModule: 'notice', signal,
+          ...sourceDetails({module:'thinking_notice',operation:stickerKey},
+            {code:'generation_in_progress',description:'回复仍在生成，模型按实际进度组织通知。',audience:'requester'},event)}));
+      });
     };
 
     progressEligible = shouldUseReplyProgress(liveDb,event);
@@ -817,32 +815,23 @@ async function generateConversationReply(event, sendMessage, decision) {
     if (progressEligible) {
       // Progress comes from the current task; do not add legacy timer stickers.
     } else if (thinkingMode === 'simple') {
-      await sendOptionalNotice(() => sendThinking('正在思考…'));
+      sendThinking('本轮回复正在处理，结果尚未完成。');
     } else if (thinkingMode === 'detail') {
       const currentModel = activeModelName(liveDb.settings);
       const modelHint = responseOptions.overrideModel && responseOptions.overrideModel !== currentModel
         ? describeModel(responseOptions.overrideModel)
         : describeModel(currentModel);
-      await sendOptionalNotice(() => sendThinking(`深度思考中（${modelHint}）…`));
+      sendThinking('本轮回复还在生成。当前模型为 ' + modelHint + '。');
     } else if (thinkingMode === 'slow') {
       thinkingTimer = setTimeout(() => {
-        void sendOptionalNotice(() => sendThinking(useTools ? '正在查询或整理结果…' : '正在进行思考…'));
+        sendThinking('本轮回复已经等待了一段时间，结果还未返回。');
       }, thinkingDelay);
     }
     // 'off' — never send
 
-    // 二段提示：查询拖久了再发一张「别催·在算了」。一段（thinking）默认 3 秒，
-    // 二段默认 25 秒 —— 让用户在长查询中途知道 bot 没死。thinkingNoticeMode 为 off 时两段都不发。
     if (!progressEligible && thinkingMode !== 'off') {
       waitUpTimer = setTimeout(() => {
-        void sendOptionalNotice(async () => {
-          if (!sendMessage) return;
-          const picked = pickSticker('wait_up');
-          const text = useTools ? '还在查，稍等一下…' : '还在处理，稍等一下…';
-          await sendMessage(event, picked ? withSticker(text, picked.id) : text, {originModule:'notice',
-            ...sourceDetails({module:'thinking_notice',operation:'wait_up'},
-              {code:'task_still_running',description:'任务仍未结束，等待计时器触发了进度提示。',audience:'requester'},event)});
-        });
+        sendThinking('本轮回复的等待时间较长，仍在处理。', 'wait_up');
       }, Number(liveDb.settings.waitUpNoticeDelayMs || 25000));
     }
 
@@ -856,21 +845,8 @@ async function generateConversationReply(event, sendMessage, decision) {
     // is clearly asking for osu! data but no bots are enabled, fail explicitly
     // instead of falling through to the LLM with no tool access.
     if (osuDataIntent && !hasEnabledBots) {
-      const errorText = '[系统] osu! 数据查询不可用：当前没有已启用的机器人，无法查询 osu! 数据。';
-      // 服务不可用 —— 附 service_down。图由代码触发，不经过 LLM，所以模型挂掉时也发得出。
-      // service_down 是一组差分，用 pickCodeSticker 从组里随机取一张；取不到就退回纯文字，
-      // 不让「故障提示」本身因为贴纸问题发不出去。记进库里的是纯文字：CQ 码进上下文只是噪音。
-      const noticeSticker = pickCodeSticker('service_down');
-      if (sendMessage) await sendMessage(event, noticeSticker ? withSticker(errorText, noticeSticker.id) : errorText);
-      updateDb((draft) => {
-        recordAssistantContext(draft, {
-          id: crypto.randomUUID(), ...replyTargetMetadata(event), role: 'assistant', type: event.type,
-          groupId: event.groupId, userId: 'bot', nickname: '机器人',
-          content: errorText, inContext: true, createdAt: nowIso()
-        });
-        draft.usage.replies += 1;
-      });
-      return { replied: true, text: errorText, reason: 'osu_intent_no_bots' };
+      stopStatusNotices();
+      return await respondToStatus('osu_intent_no_bots', '当前没有已启用的 osu! 查询工具，本次未执行查询。', 'service_down');
     }
 
     // ── Bot harness tool loop ──
@@ -905,21 +881,9 @@ async function generateConversationReply(event, sendMessage, decision) {
           if (modelFirstRuntime) evidenceRequirement = osuDataIntent;
           else requiredTool = osuDataIntent;
         } else {
-          const reason = !internalBotsEnabled
-            ? '内部 osu! 工具未启用'
-            : `操作被安全策略拒绝: ${(opValid as any).reason || '未知原因'}`;
-          const errorText = `[系统] osu! 数据查询不可用：${reason}`;
-          const noticeSticker = pickCodeSticker('service_down');
-          if (sendMessage) await sendMessage(event, noticeSticker ? withSticker(errorText, noticeSticker.id) : errorText);
-          updateDb((draft) => {
-            recordAssistantContext(draft, {
-              id: crypto.randomUUID(), ...replyTargetMetadata(event), role: 'assistant', type: event.type,
-              groupId: event.groupId, userId: 'bot', nickname: '机器人',
-              content: errorText, inContext: true, createdAt: nowIso()
-            });
-            draft.usage.replies += 1;
-          });
-          return { replied: true, text: errorText, reason };
+          stopStatusNotices();
+          const facts = internalBotsEnabled ? '本轮请求未通过 osu! 查询参数校验，未执行。' : '内部 osu! 查询功能未启用，本轮未执行。';
+          return await respondToStatus('osu_query_unavailable', facts, 'service_down');
         }
       }
 
@@ -944,13 +908,15 @@ async function generateConversationReply(event, sendMessage, decision) {
       }
 
       let osuSearchCalls = 0;
+      let toolLoopModel = '';
+      let toolLoopProvider = '';
       const executeConversationTool = async (toolCall, context) => {
         assertLlmTurnActive();
         if (toolCall?.function?.name === DRAW_TOOL_NAME) {
-          const prepared = reservePippiDraw(readDb(), event, toolCall, Boolean(draw), originalSend);
-          if (draw) {
+          const prepared = reservePippiDraw(readDb(), event, toolCall, Boolean(drawTool), originalSend, toolLoopProvider || undefined);
+          if (drawTool) {
             drawReservation = prepared.reservation;
-            drawToolReply = prepared.result.content;
+            drawOutcome = prepared;
           }
           return prepared.result;
         }
@@ -1001,8 +967,6 @@ async function generateConversationReply(event, sendMessage, decision) {
         }
       };
 
-      let toolLoopModel = '';
-      let toolLoopProvider = '';
       const harnessChat = async (db: any, opts: any) => {
         updateReplyProcessStage('生成中');
         const result = await completeWithReplyProgress(db,opts,progress,(current,request)=>completeChat(current,{
@@ -1061,7 +1025,7 @@ async function generateConversationReply(event, sendMessage, decision) {
       // model answered WITHOUT ever running the recommend tool, any map names
       // in the reply are improvising. Re-run the loop with the deterministic
       // tool forced so the final answer is data-backed.
-      const fallbackRecommendIntent = drawToolReply === undefined && !requiredTool && hasFallbackRecommendIntent(event.text);
+      const fallbackRecommendIntent = !drawOutcome && !requiredTool && hasFallbackRecommendIntent(event.text);
       if (
         fallbackRecommendIntent &&
         !toolResult.recommendToolCalled &&
@@ -1086,15 +1050,19 @@ async function generateConversationReply(event, sendMessage, decision) {
       toolImages = toolResult.images || [];
       toolDeliverImages = toolResult.deliverOnlyImages || [];
       toolDirectContent = String(toolResult.directContent || '').trim();
-      if (drawToolReply !== undefined) {
-        // The original chat model already made the decision and wrote the
-        // tool's prompt. Do not synthesize, style-rewrite or reassess a queue
-        // acknowledgement in a second chat-model call.
+      if (drawOutcome) {
         progress?.stop();
-        if (thinkingTimer) { clearTimeout(thinkingTimer); thinkingTimer = null; }
-        if (waitUpTimer) { clearTimeout(waitUpTimer); waitUpTimer = null; }
+        stopStatusNotices();
+        const authored = drawReservation ? sanitizeReply(drawOutcome.acknowledgement, liveDb.settings) : '';
+        const drawToolReply = authored || await generatePippiNotice(readDb(), {
+          kind: drawOutcome.result.error || 'draw_queued', facts: drawOutcome.result.content, context: event.text,
+        });
         const guard = socialDeliveryGuard(readDb(), event);
         if (isReplyProcessAborted() || guard) return { replied: false, reason: guard || '请求已取消' };
+        if (!drawToolReply) {
+          drawReservation?.start();
+          return { replied: false, reason: drawOutcome.result.error || 'draw_queued', pippiDrawHandled: true };
+        }
         deliveryStarted = true;
         await sendReadingReply?.(event, drawToolReply, {
           replyToMessageId: /^-?\d{1,20}$/.test(String(event.messageId)) ? String(event.messageId) : undefined,
@@ -1106,6 +1074,16 @@ async function generateConversationReply(event, sendMessage, decision) {
         return { ...recordConversationSuccess({ event, settings: liveDb.settings, decision, ai, deliveredText: drawToolReply,
           segments: [drawToolReply], toolImages: [], toolDeliverImages: [], deliveredMediaImages: [],
           readingScope, readingRevision, readingSources, confirmedReceipts }), pippiDrawHandled: true };
+      }
+      if (toolResult.notice) {
+        const { kind, facts } = toolResult.notice;
+        const contextualFacts = [namedBotDowngrade, facts].filter(Boolean).join('\n');
+        if (!toolDirectContent && !toolImages.length && !toolDeliverImages.length) {
+          progress?.stop();
+          stopStatusNotices();
+          return await respondToStatus(kind, contextualFacts);
+        }
+        ai.text = await generatePippiNotice(readDb(), { kind, facts: contextualFacts, context: event.text });
       }
     } else {
       // Phase 2 v1 context dependency: prior context is a precondition only;
@@ -1221,47 +1199,20 @@ async function generateConversationReply(event, sendMessage, decision) {
       }));
     }
     if (hasDirectToolDelivery) {
-      replyText = compactDirectToolLead(replyText, toolDirectContent, imageCqCodes.length > 0);
+      replyText = compactDirectToolLead(replyText, toolDirectContent);
     } else if (!responseOptions.longForm && rewriteEligible && !rewriteSkipReason) {
-      if (isIdentityQuestion(event.text)) {
-        void recordRewriteTelemetry(liveDb, buildRewriteEntry({
-          event,
-          turnId,
-          eligible: true,
-          invoked: false,
-          skipReason: 'identity_question_deterministic',
-          provider: ai.provider,
-          model: ai.model,
-          usageAvailable: false,
-          latencyMs: null,
-          result: 'SKIPPED',
-          originalText: replyText,
-          rewrittenText: replyText,
-        }));
-        replyText = neutralIdentityReply(event, liveDb.settings);
-      } else {
-        const rewrite = await rewriteNormalReply(liveDb, replyText, event, { reasoningRouter, turnId });
-        replyText = sanitizeReply(rewrite.text, liveDb.settings);
-        ai.usage = mergeLlmUsage(ai.usage, rewrite.usage);
-        // Identity confusion fallback: if rewrite still contains self-negation
-        if (isWeirdReply(replyText) && /(没有|没)回应.*(at|@)|(at|@).*(不是.*自己|其他|别人|群友)|不该.*回复|不该.*回应/.test(replyText)) {
-          replyText = '我在，刚才识别有点乱。你刚刚是在叫我，对吧？';
-        }
-      }
+      const rewrite = await rewriteNormalReply(liveDb, replyText, event, { reasoningRouter, turnId });
+      replyText = sanitizeReply(rewrite.text, liveDb.settings);
+      ai.usage = mergeLlmUsage(ai.usage, rewrite.usage);
     }
-    if (!replyText && imageCqCodes.length === 0 && !imageOnlySticker) {
-      // The required-tool cosmetic lead can legitimately end up empty when the
-      // model only emitted tool-call markup (sanitized away before this point)
-      // and no direct payload exists to deliver. Do not claim a result exists
-      // ("查好了") — admit the reply failed so the user can retry. Plain
-      // conversation replies keep the strict empty-content guard.
+    if (!replyText && !hasDirectToolDelivery && !imageOnlySticker && !stickerExplicitRequest) {
       if (requiredToolLed) {
-        replyText = '这次查询我这边没整理好，你稍后再试一次？';
-      } else {
-        throw new Error('模型返回了空内容。');
+        replyText = await generatePippiNotice(readDb(), {
+          kind: 'query_result_unavailable', facts: '本次查询没有得到可交付的结果。', context: event.text,
+        });
       }
+      if (!replyText) throw new Error('模型返回了空内容。');
     }
-    if (!replyText && imageCqCodes.length > 0) replyText = '查好了，结果在图里。';
 
     const deliveryGuard = socialDeliveryGuard(readDb(), event);
     if (deliveryGuard) return { replied: false, reason: deliveryGuard };
@@ -1277,14 +1228,20 @@ async function generateConversationReply(event, sendMessage, decision) {
     // Deliver a queued level-up phrase as part of this reply (never standalone).
     const pendingUpKey = String(event.userId);
     const pendingUp = readDb().pendingLevelUps?.[pendingUpKey];
-    if (pendingUp?.text) {
-      // 文案本身已经走过「LLM 生成 + levelUpFallback 回退」（见上方 completeChat），
-      // 这里只把升级的表情挂上 —— 图由代码触发，不依赖 LLM。
-      const pendingText = sanitizeReply(String(pendingUp.text || ''), liveDb.settings);
+    let pendingText = sanitizeReply(pendingUp?.text, liveDb.settings);
+    if (pendingText && pendingUp.authoredBy !== 'llm') {
+      pendingText = await generatePippiNotice(readDb(), {
+        kind: 'level_up', facts: '当前发言者有一条未发送的等级变化通知。保留旧通知里可核实的等级 pp，并重新组织措辞。',
+        context: pendingText,
+      });
+    }
+    if (pendingText) {
       const atLead = withSticker(`[CQ:at,qq=${event.userId}] ${pendingText}`, 'applause');
       replyText = replyText ? `${atLead}\n\n${replyText}` : atLead;
       updateDb((draft) => {
-        if (draft.pendingLevelUps) delete draft.pendingLevelUps[pendingUpKey];
+        if (draft.pendingLevelUps?.[pendingUpKey] && draft.pendingLevelUps[pendingUpKey].at === pendingUp.at) {
+          delete draft.pendingLevelUps[pendingUpKey];
+        }
       });
     }
 
@@ -1292,7 +1249,7 @@ async function generateConversationReply(event, sendMessage, decision) {
     // complete. A rewrite or a deterministic lead must be able to veto a
     // now-inappropriate reaction. Direct tool payloads and code-triggered
     // status stickers already have their own delivery semantics.
-    if (stickerDecisionId && (replyText.trim() || imageOnlySticker) && !hasDirectToolDelivery && !pendingUp?.text) {
+    if (stickerDecisionId && (replyText.trim() || imageOnlySticker) && !hasDirectToolDelivery && !pendingText) {
       try {
         modelStickerDebugSession = beginLiveStickerDebug({
           groupId: event.groupId,
@@ -1424,40 +1381,21 @@ async function generateConversationReply(event, sendMessage, decision) {
       }
     }
 
-    // An image-only decision is optional. If validation, policy, or delivery
-    // prevents the image, retain a small text fallback instead of emitting an
-    // empty QQ message.
-    //
-    // 分两种情形，别混在一起：
-    //   没选到图（校验或策略拒绝）—— 收尾的失败分支不会经过，现在就得说；
-    //   有图待发 —— 空正文留给收尾，那里才知道送没送到，说的也是实话。
+    const reportStickerFailure = (reason: string, bodyDelivered = false) => generatePippiNotice(readDb(), {
+      kind: 'sticker_failed',
+      facts: stickerFailureReasonText(reason) + (bodyDelivered ? '。正文已经送达，仅说明图片的情况。' : '。用户明确请求过这张图。'),
+      context: event.text,
+    });
+    const respondWithoutSticker = () => generatePippiNotice(readDb(), {
+      kind: 'sticker_text_fallback',
+      facts: '本轮原计划用反应图接话，当前仅可发文字。用户没有请求配图，按当前对话用文字自然接话。',
+      context: event.text,
+    });
     if (stickerExplicitRequest && !modelStickerCqCode) {
-      // 图没发出去时，把「为什么没发出去」交给模型自己重写这句话；
-      // 只有模型调用不可用时才退回固定话术。
-      const failureReason = String(modelStickerHistory?.reason || '');
-      let softened = '';
-      try {
-        if (tokenSaving(readDb())) throw new Error('节能模式使用现有发送失败提示');
-        const instruction = stickerFailureInstruction(replyText, failureReason);
-        const rewritten = await completeChat(readDb(), {
-          messages: [
-            { role: 'system', content: instruction.system },
-            { role: 'user', content: instruction.user },
-          ],
-          temperature: 0.6,
-          maxTokens: 80,
-          label: '表情包失败改写',
-        });
-        softened = String(rewritten?.text || '').trim();
-      } catch {
-        softened = '';
-      }
-      replyText = softened || [replyText, stickerFailureNotice({ explicitRequest: true, bodyDelivered: false })]
-        .filter(Boolean).join('\n');
-    } else {
-      replyText = ensureStickerReplyFallback(replyText, modelStickerCqCode, {
-        deferToNotice: stickerExplicitRequest,
-      });
+      const notice = await reportStickerFailure(String(modelStickerHistory?.reason || ''));
+      replyText = [replyText, notice].filter(Boolean).join('\n');
+    } else if (imageOnlySticker && !replyText && !modelStickerCqCode) {
+      replyText = await respondWithoutSticker();
     }
 
     // Count the eligible natural reply before the actual image send. A
@@ -1482,6 +1420,8 @@ async function generateConversationReply(event, sendMessage, decision) {
     }
 
     let deliveredText = [replyText, toolDirectContent].filter(Boolean).join('\n\n');
+    if (!deliveredText && !modelStickerCqCode && imageCqCodes.length === 0) return { replied: false, reason: 'empty_reply' };
+    if (isReplyProcessAborted() || socialDeliveryGuard(readDb(), event)) return { replied: false, reason: 'delivery_cancelled' };
     const deliveredMediaImages = toolImages.map(toolImageToMediaInput).filter(Boolean);
 
     // Missing optional presentation metadata is still ordinary chat. Preserve
@@ -1492,8 +1432,7 @@ async function generateConversationReply(event, sendMessage, decision) {
     const isLongReply = responseOptions.longForm || deliveredText.length > 1800 || deliveredText.includes('```');
     let segments;
     let deliveryStatus = 'ok';
-    if (thinkingTimer) { clearTimeout(thinkingTimer); thinkingTimer = null; }
-    if (waitUpTimer) { clearTimeout(waitUpTimer); waitUpTimer = null; }
+    stopStatusNotices();
     progress?.stop();
     deliveryStarted = true;
     traceEvent('SEND', 'qq_delivery_started', {
@@ -1565,8 +1504,8 @@ async function generateConversationReply(event, sendMessage, decision) {
             // 正文已经单独发过了，这里补一句配图的情况。以前这条路径只记录不吭声
             // —— 外层 catch 被这个内层吞掉，于是「表情那张没发出去」从来没有
             // 在长正文这条路上发出过。结果未知时不补：原请求可能已经落地。
-            if (confirmedFailure) {
-              const notice = stickerFailureNotice({ explicitRequest: stickerExplicitRequest, bodyDelivered: true });
+            if (confirmedFailure && stickerExplicitRequest) {
+              const notice = await reportStickerFailure('delivery_failed', true);
               if (notice && sendMessage) {
                 await sendOptionalNotice(() => sendMessage(event, notice, replyToCurrentMessageOptions(event,
                   sourceDetails({module:'reply_sticker',operation:'failure_notice'},
@@ -1594,19 +1533,20 @@ async function generateConversationReply(event, sendMessage, decision) {
         // A confirmed image failure means the combined text+image request was
         // not accepted. Deliver the necessary text alone; an unknown outcome
         // is never retried because the original request may have landed.
-        const fallbackText = stickerFailureFallback({
+        let fallbackText = stickerFailureFallback({
           deliveredText,
           confirmedFailure,
           isLongReply,
         });
         // 明确要图却没送达时补一句实话。长正文已经单独发过，所以那种情况只说配图。
         // 不确定结果（unknown）不补 —— 原请求可能已经落地，不能被说成失败。
-        const notice = confirmedFailure
-          ? stickerFailureNotice({ explicitRequest: stickerExplicitRequest, bodyDelivered: isLongReply })
+        const notice = confirmedFailure && stickerExplicitRequest
+          ? await reportStickerFailure('delivery_failed', isLongReply)
           : '';
-        // notice 已经是一句实话，别再叠一个「收到。」占位句；但正文非空时要保留它。
-        const placeholderOnly = fallbackText === '收到。';
-        const outboundFallback = [notice && placeholderOnly ? '' : fallbackText, notice].filter(Boolean).join('\n');
+        if (confirmedFailure && !stickerExplicitRequest && imageOnlySticker && !fallbackText) {
+          fallbackText = await respondWithoutSticker();
+        }
+        const outboundFallback = [fallbackText, notice].filter(Boolean).join('\n');
         if (outboundFallback && sendMessage) {
           try {
             await sendReadingReply!(event, outboundFallback, replyToCurrentMessageOptions(event,
@@ -1674,8 +1614,7 @@ async function generateConversationReply(event, sendMessage, decision) {
     });
   } catch (error) {
     progress?.stop();
-    if (thinkingTimer) { clearTimeout(thinkingTimer); thinkingTimer = null; }
-    if (waitUpTimer) { clearTimeout(waitUpTimer); waitUpTimer = null; }
+    stopStatusNotices();
     return await recordConversationFailure({
       event,
       sendMessage,
@@ -1687,7 +1626,6 @@ async function generateConversationReply(event, sendMessage, decision) {
   } finally {
     drawReservation?.cancel();
     progress?.stop();
-    if (thinkingTimer) clearTimeout(thinkingTimer);
-    if (waitUpTimer) clearTimeout(waitUpTimer);
+    stopStatusNotices();
   }
 }

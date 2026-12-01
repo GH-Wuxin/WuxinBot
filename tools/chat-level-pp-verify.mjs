@@ -7,7 +7,7 @@ assertNotProduction(dir);
 try {
   const store = await import('../server/store.ts');
   const { buildPrompt } = await import('../server/bot/prompt.ts');
-  const { buildLevelUpPrompt, levelUpFallback, normalizeRealOsuPp, resolveLevelUpRealPp } = await import('../server/bot/inboundContext.ts');
+  const { buildLevelUpPrompt, normalizeRealOsuPp, resolveLevelUpRealPp } = await import('../server/bot/inboundContext.ts');
   store.ensureStore();
   const db = structuredClone(store.readDb());
   db.settings.tokenSavingMode = false;
@@ -49,11 +49,10 @@ try {
   for (const pp of [null, 0, 8000]) {
     const prompt = buildLevelUpPrompt('fixture', 1000, 1100, pp, '');
     assert.ok(prompt.includes('只是 Wuxin 聊天经验展示名'));
-    assert.ok(prompt.includes('保留“这是我这的等级 pp”'));
+    assert.ok(prompt.includes('区分聊天经验和 osu! 成绩'));
     assert.ok(!prompt.includes('禁止出现“Lv.”“等级”'));
-    assert.ok(levelUpFallback(1000, 1100, pp).includes('等级 pp'));
   }
   assert.ok(buildLevelUpPrompt('fixture', 1000, 1100, null, '').includes('查询没有有效数据'));
   assert.ok(buildLevelUpPrompt('fixture', 1000, 1100, 0, '').includes('真实 osu! pp 只有 0pp'));
-  console.log('chat-level-pp: prompt assembly, historical boundary, notices, unknown/zero and fallback PASS');
+  console.log('chat-level-pp: prompt assembly, historical boundary, model-authored notices and unknown/zero PASS');
 } finally { cleanupTestDir(dir); }

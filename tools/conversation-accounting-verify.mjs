@@ -167,8 +167,7 @@ const explicitResult = await recordConversationFailure({
 });
 const explicitDelta = failureDelta(explicitBefore);
 assert.equal(explicitResult.replied, false);
-assert.equal(explicitSends.length, 1, 'explicit request gets one failure notice');
-assert.ok(explicitSends[0].includes('[系统] 这次查询或回复未能完成'), explicitSends[0]);
+assert.deepEqual(explicitSends, [], 'an unavailable model does not produce a canned failure notice');
 assert.equal(explicitDelta.errors, 1);
 assert.equal(explicitDelta.events, 1);
 assert.equal(explicitDelta.decisions, 1);

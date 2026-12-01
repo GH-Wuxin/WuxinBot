@@ -24,18 +24,20 @@ const WAIT_UP_DELAY_MS = 700;
 let fixtureRequests = 0;
 
 const server = http.createServer((req, res) => {
-  req.resume();
+  let raw = '';
+  req.on('data', chunk => { raw += chunk; });
   req.on('end', () => {
     fixtureRequests += 1;
+    const notice = JSON.parse(raw).messages?.some(message => String(message.content).includes('【Pippi 状态回复】'));
     setTimeout(() => {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({
         id: 'mock-1',
         object: 'chat.completion',
-        choices: [{ index: 0, message: { role: 'assistant', content: '测试回复' }, finish_reason: 'stop' }],
+        choices: [{ index: 0, message: { role: 'assistant', content: notice ? '我再看一眼这条。' : '测试回复' }, finish_reason: 'stop' }],
         usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
       }));
-    }, 1200);
+    }, notice ? 15 : 1200);
   });
 });
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));

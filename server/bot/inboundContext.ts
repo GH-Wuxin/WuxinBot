@@ -69,30 +69,6 @@ export function toolImageToMediaInput(image) {
 // level pp with the player's real osu! pp and teases accordingly; it never
 // mentions "level", "title" or "unlock".
 
-const LEVEL_UP_FALLBACK_LOW = [
-  '你 {pp}pp 了！什么？比这 pp 还高？这是我这的等级 pp，不用太在意啦！',
-  '你 {pp}pp 了！什么？你真实水平比这高多了？这是我这的等级 pp，随便看看就好。',
-  '你 {pp}pp 了！嗯？明明真实 pp 比这高？这是我这的等级 pp，不用当真啦。',
-];
-const LEVEL_UP_FALLBACK_HIGH = [
-  '你 {pp}pp 了！什么？你没那么多 pp？这是我这的等级 pp，不用太在意啦！',
-  '你 {pp}pp 了！什么？真实 pp 还没到？这是我这的等级 pp，先记着这个数就行。',
-  '你 {pp}pp 了！哦？真没那么多 pp？这是我这的等级 pp，别太当真。',
-];
-const LEVEL_UP_FALLBACK_NONE = [
-  '你 {pp}pp 了！这是我这的等级 pp，不用太在意啦。',
-  '你 {pp}pp 了！我这儿的等级 pp，随便看看就好。',
-  '你 {pp}pp 了！这是我这的等级 pp，别太当真。',
-];
-
-export function levelUpFallback(oldPp, newPp, realPp) {
-  const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
-  const pool = realPp == null ? LEVEL_UP_FALLBACK_NONE
-    : realPp < newPp ? LEVEL_UP_FALLBACK_HIGH
-    : LEVEL_UP_FALLBACK_LOW;
-  return pick(pool).replace('{pp}', String(newPp));
-}
-
 /** Missing/invalid data is unknown, while a genuine zero is a valid osu! value. */
 export function normalizeRealOsuPp(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
@@ -116,27 +92,16 @@ export function buildLevelUpPrompt(nickname, oldPp, newPp, realPp, contextLines)
     : realPp < newPp
       ? `他的真实 osu! pp 只有 ${realPp}pp，低于新等级对应的 ${newPp}pp。`
       : `他的真实 osu! pp 高达 ${realPp}pp，远高于新等级对应的 ${newPp}pp。`;
-  const hint = realPp == null
-    ? '按格式说：宣告等级 pp 后，直接说“这是我这的等级 pp，不用太在意啦”。'
-    : realPp < newPp
-      ? '在宣告后加一句惊讶：“什么？你没那么多 pp？”（因为真实 pp 低于等级 pp）。'
-      : '在宣告后加一句惊讶：“什么？比这 pp 还高？”（因为真实 pp 高于等级 pp）。';
   return [
     `你是 pippi。群友 ${nickname} 的等级刚提升：${oldPp}pp → ${newPp}pp。`,
     '这里的等级 pp 只是 Wuxin 聊天经验展示名，不是 osu! 成绩；不能拿它评价玩家实力。',
     compare,
     `最近群聊：${contextLines}`,
-    `对 ${nickname} 说一句升级短语，格式是这样：“你 {新等级 pp}pp 了！${realPp == null ? '' : realPp < newPp ? '什么？你没那么多 pp？' : '什么？比这 pp 还高？'}这是我这的等级 pp，不用太在意啦！”`,
-    hint,
-    '可以在“不用太在意”后面加半句轻松的收尾（比如“先记着这个数就行”），但不要加更多解释。',
-    '保留“这是我这的等级 pp”以区分聊天经验和 osu! 成绩；不要额外罗列 Lv.、称号或解锁功能；禁止复述规则或任何括号说明；不要用“装萌新”“少废话”“谁有意见”“别狡辩”这类带挑衅或贬低的说法；只输出一句对玩家说的话，不要解释。',
+    '用 pippi 自己的口吻向群友说一句升级短语。说清新的等级 pp，并区分聊天经验和 osu! 成绩。避免贬低玩家，使用自然的措辞。',
   ].join('\n');
 }
 
-export function compactDirectToolLead(text, directContent = '', hasImages = false) {
-  const fallback = hasImages
-    ? '查好了，结果在图里。'
-    : '查好了，完整结果放在下面。';
+export function compactDirectToolLead(text, directContent = '') {
   const cleaned = String(text || '')
     // The model writes only a human lead. It must never be able to emit a QQ
     // control segment alongside the system-owned direct payload.
@@ -146,20 +111,20 @@ export function compactDirectToolLead(text, directContent = '', hasImages = fals
     .replace(/^```[^\n]*\n?/i, '')
     .replace(/```$/i, '')
     .trim();
-  if (!cleaned) return fallback;
-  if (looksLikeToolCallMarkup(cleaned)) return fallback;
+  if (!cleaned) return '';
+  if (looksLikeToolCallMarkup(cleaned)) return '';
 
   // Must contain at least one letter or digit — pure punctuation/emoji → fallback
-  if (!/[\p{L}\p{N}]/u.test(cleaned)) return fallback;
+  if (!/[\p{L}\p{N}]/u.test(cleaned)) return '';
 
   // Data-like fragments (starts with #N or contains dense numbers/pipes) → fallback
-  if (/^(?:#\d+\b|[-•]\s)/u.test(cleaned)) return fallback;
+  if (/^(?:#\d+\b|[-•]\s)/u.test(cleaned)) return '';
 
   // Let the LLM's full evaluation through — just check it's not raw data regurgitation
   const normalizedCleaned = cleaned.replace(/\s+/g, '');
   const normalizedDirect = String(directContent || '').replace(/\s+/g, '');
   if (normalizedCleaned.length >= 8 && normalizedDirect.startsWith(normalizedCleaned)) {
-    return fallback;
+    return '';
   }
   return cleaned;
 }

@@ -9,9 +9,13 @@ import type { LlmTool, LlmToolCall, ToolResult } from '../bots/types.js';
 import { fetchBoundedBody } from '../httpBody.js';
 import { conversationKey, messageAccount } from '../messageFacts.js';
 import { sourceDetails } from '../messageProvenance.js';
+import { DEEPSEEK_BASE_URL } from '../modelConfig.js';
 import { traceEvent } from '../requestTrace.js';
 import { getDataDir, readDb } from '../store.js';
+import { apiHostFromUrl } from '../usage.js';
 import { toolImageToCq } from './inboundContext.js';
+import { llmProvider } from './llm.js';
+import { generatePippiNotice } from './notice.js';
 import { currentReplyProcess } from './replyProcesses.js';
 import { chatAdmissionReason } from './social/policy.js';
 
@@ -32,6 +36,8 @@ const MAX_TARGETS = 6;
 const MAX_REFERENCES = 6;
 const MAX_PROMPT_LENGTH = 32_000;
 const KEEP_ORIGINAL_STYLE = '保持原画风。';
+const DEEPSEEK_DRAW_STATUS = '当前使用 DeepSeek 对话通道，生图与改图不可用。本轮没有生图任务排队。';
+const DEEPSEEK_HOST = apiHostFromUrl(DEEPSEEK_BASE_URL);
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const MAX_INPUT_BYTES = 36 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 24 * 1024 * 1024;
@@ -48,7 +54,7 @@ const DRAW_PROMPT = [
   '尽量原样转交用户的绘图要求，只做必要的指代澄清。改图保留用户说的改动和保留项；多张都要改时放入 targets，分别编辑。图的指代不清楚就简短询问。不自行补写构图、背景、用光、材质或其他画面细节。',
   '有原图或画风参考时，Draw 默认只补一句「保持原画风」。改图沿用原图，新画沿用主要画风参考图，只有 pippi_self 时沿用设定图。用户指定了画风，或明确把所有图片限定为其他用途时，将 preserveOriginalStyle 设为 false。',
   '根据本轮请求和必要的对话判断画面是否包含 Pippi。「Pippi，画一只猫」只画猫；「画你和 Mocha 去打比赛」包含 Pippi。画面包含你时，用 Pippi 指代自己，把 pippi_self 放进 references，图会随请求一起发送，无需复述设定图内容。正在编辑的原图放 targets；新画的参考和辅助素材放 references，必要时简短区分它们的用途。',
-  '用户明确指定版本就把它传给 model；没指定留空，由后端选 2.6 Sunburst。Draw 负责排队与原消息交付，别另写「已经画完」，也不要在同一轮反复调用。',
+  '用户明确指定版本就把它传给 model；没指定留空，由后端选 2.6 Sunburst。用 acknowledgement 写一句你自己会说的确认，程序在任务成功排队时才会把它发给用户。不要声称已经出图，也不要在同一轮反复调用。',
 ].join('\n');
 
 type SourceImage = { url?: string; file?: string };
@@ -58,7 +64,8 @@ type DrawSource = {
   image?: SourceImage;
   localDrawQuote?: boolean;
 };
-type DrawPlan = { model: DrawModel; prompt: string; targets: DrawSource[]; references: DrawSource[] };
+type DrawPlan = { model: DrawModel; prompt: string; targets: DrawSource[]; references: DrawSource[]; acknowledgement?: string };
+type DrawCapability = { tool?: LlmTool; prompt: string };
 type Send = (event: any, text: string, options?: any) => Promise<any>;
 export type DrawReservation = { start: () => void; cancel: () => void };
 
@@ -83,7 +90,18 @@ function drawSources(db: any, event: any): DrawSource[] {
   return [...own, ...quoted, { id: 'pippi_self', kind: 'builtin' }];
 }
 
-export function buildPippiDrawCapability(db: any, event: any) {
+function usesDeepSeekApi(db: any, provider = llmProvider(db)): boolean {
+  return provider === 'deepseek' || (provider === 'openai-compatible' && apiHostFromUrl(db.settings.apiBaseUrl) === DEEPSEEK_HOST);
+}
+
+export function buildPippiDrawCapability(db: any, event: any): DrawCapability | null {
+  if (usesDeepSeekApi(db)) {
+    return { prompt: [
+      '【Pippi 生图｜当前不可用】',
+      DEEPSEEK_DRAW_STATUS,
+      '对明确的画图或改图请求，以及相关能力询问，用你自己的话简短说明当前状态。不要承诺之后会自动补画或交付这一轮的图片。讨论绘画、请求文字提示词或建议时，照常按用户的意图回答。',
+    ].join('\n') };
+  }
   if (!pippiDrawEnabled(db, event)) return null;
   const sources = drawSources(db, event);
   const targetIds = sources.filter(s => s.kind !== 'builtin').map(s => s.id);
@@ -104,6 +122,7 @@ export function buildPippiDrawCapability(db: any, event: any) {
           targets: idList(targetIds, MAX_TARGETS, '需要分别编辑的原图编号；新画时留空。首张送入图是当前这次编辑的目标。'),
           references: idList(sources.map(s => s.id), MAX_REFERENCES, '按 prompt 描述顺序列出参考图片。pippi_self 用于角色身份；它是唯一参考且用户没指定画风时，也用它作画风参考。'),
           preserveOriginalStyle: { type: 'boolean', description: '用户指定画风或明确限定所有参考图只作其他用途时填 false；其余留空。' },
+          acknowledgement: { type: 'string', maxLength: 240, description: '任务成功排队后发给用户的一句确认。用你自己的话，图片尚未完成。' },
         },
         required: ['prompt'],
       },
@@ -125,7 +144,7 @@ function decodePlan(db: any, event: any, payload: string): DrawPlan | string {
   let parsed: any;
   try { parsed = JSON.parse(payload); } catch { return 'invalid_draw_arguments'; }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
-    || Object.keys(parsed).some(key => !['model', 'prompt', 'targets', 'references', 'preserveOriginalStyle'].includes(key))
+    || Object.keys(parsed).some(key => !['model', 'prompt', 'targets', 'references', 'preserveOriginalStyle', 'acknowledgement'].includes(key))
     || (parsed.preserveOriginalStyle !== undefined && typeof parsed.preserveOriginalStyle !== 'boolean')) return 'invalid_draw_arguments';
   const prompt = typeof parsed.prompt === 'string' ? parsed.prompt.trim() : '';
   if (!prompt || prompt.length > MAX_PROMPT_LENGTH) return 'invalid_draw_prompt';
@@ -146,7 +165,8 @@ function decodePlan(db: any, event: any, payload: string): DrawPlan | string {
   const keepStyle = parsed.preserveOriginalStyle !== false && (targets.length > 0 || references.length > 0);
   const imagePrompt = keepStyle && !prompt.endsWith(KEEP_ORIGINAL_STYLE) ? prompt + '\n' + KEEP_ORIGINAL_STYLE : prompt;
   if (imagePrompt.length > MAX_PROMPT_LENGTH) return 'invalid_draw_prompt';
-  return { model, prompt: imagePrompt, targets, references };
+  const acknowledgement = typeof parsed.acknowledgement === 'string' ? parsed.acknowledgement.trim() : '';
+  return { model, prompt: imagePrompt, targets, references, acknowledgement: acknowledgement.length <= 240 ? acknowledgement : undefined };
 }
 
 function drawApiKey(db: any): string {
@@ -277,16 +297,18 @@ async function imageOutputDir() {
   return path.join(getDataDir(), 'pippi-draw');
 }
 
-const notices: Record<string, string> = {
-  invalid_draw_arguments: '这次的生图参数没整理好，再发一次要求试试。',
-  invalid_draw_prompt: '这次没整理出可用的生图描述，能再说一下要画什么吗？',
-  draw_model_unavailable: '指定的生图版本不在可用列表里，没有替你换模型。',
-  draw_reference_unavailable: '这次的参考图没拿到。请把原图随消息发来，或者回复它再试一次。',
-  draw_credential_missing: '这个群开了生图，但还没配置 OpenAI 生图凭据。',
-  draw_builtin_missing: 'Pippi 的默认设定图没有装好，先没出图。',
-  draw_disabled: '这个群当前没有开放生图。',
-  draw_queue_full: '现在排队的图有点多，稍后再试。',
-  draw_duplicate: '这条生图请求已经处理过，不重复提交。',
+const drawFailureFacts: Record<string, string> = {
+  invalid_draw_arguments: '生图请求参数无效，未提交。',
+  invalid_draw_prompt: '未得到有效的生图描述，未提交。',
+  draw_model_unavailable: '指定的生图版本不可用，未更换模型。',
+  draw_reference_unavailable: '参考图无法读取，需要重新附图或引用原图。',
+  draw_credential_missing: '缺少 OpenAI 生图凭据，未提交。',
+  draw_builtin_missing: '当前缺少 Pippi 的设定参考图，未出图。',
+  draw_disabled: '当前群未开放生图。',
+  draw_deepseek_unavailable: DEEPSEEK_DRAW_STATUS,
+  draw_queue_full: '生图队列已满，未排队。',
+  draw_duplicate: '该消息对应的生图请求已受理，无需重复提交。',
+  draw_output_config: '生图保存目录不可写，未提交。',
 };
 
 const pending: Array<() => void> = [];
@@ -301,13 +323,14 @@ function pump() {
   }
 }
 
-export function reservePippiDraw(db: any, event: any, call: LlmToolCall, offered: boolean, send: Send | undefined)
-  : { result: ToolResult; reservation?: DrawReservation } {
+export function reservePippiDraw(db: any, event: any, call: LlmToolCall, offered: boolean, send: Send | undefined, provider?: string)
+  : { result: ToolResult; reservation?: DrawReservation; acknowledgement?: string } {
   const failure = (code: string) => ({
-    result: { toolCallId: call.id, ok: false, final: true, error: code, content: notices[code] || notices.invalid_draw_arguments },
+    result: { toolCallId: call.id, ok: false, error: code, content: drawFailureFacts[code], final: offered },
   });
   if (!offered || !send || !pippiDrawEnabled(db, event) || chatAdmissionReason(db, event, Boolean(event.socialDirect || event.socialNamed))
     || !/^-?\d{1,20}$/.test(String(event.messageId))) return failure('draw_disabled');
+  if (usesDeepSeekApi(db, provider)) return failure('draw_deepseek_unavailable');
   const decoded = decodePlan(db, event, call.function.arguments);
   if (typeof decoded === 'string') return failure(decoded);
   if (!drawApiKey(db)) return failure('draw_credential_missing');
@@ -335,20 +358,25 @@ export function reservePippiDraw(db: any, event: any, call: LlmToolCall, offered
     ...sourceDetails({ module: 'pippi_draw', operation: 'model_requested_draw', producer: 'openai' },
       { code: 'draw_requested', description: '按本轮请求完成或报告生图结果。', audience: 'requester' }, trigger),
   });
+  const sendFailure = async (facts: string, position = '') => {
+    if (!allowed(readDb())) return;
+    const text = await generatePippiNotice(readDb(), { kind: 'draw_failed', facts: position + facts, context: trigger.text });
+    if (text && allowed(readDb())) await sendResult(text);
+  };
   const startInRequest = AsyncResource.bind(() => {
     void runBackgroundTask('pippi.draw', async () => {
       try {
         const current = readDb();
         if (!allowed(current)) return;
         const key = drawApiKey(current);
-        if (!key) { await sendResult(notices.draw_credential_missing); return; }
+        if (!key) { await sendFailure(drawFailureFacts.draw_credential_missing); return; }
         let root: string;
         try {
           root = await imageOutputDir();
           await fs.mkdir(root, { recursive: true });
         } catch {
           traceEvent('TOOL', 'pippi_draw_failed', { status: 'error', code: 'draw_output_config' });
-          if (allowed(readDb())) await sendResult('生图保存目录不可写，这次没提交生图请求。');
+          await sendFailure(drawFailureFacts.draw_output_config);
           return;
         }
         const cache = new Map<string, ReturnType<typeof readSource>>();
@@ -371,11 +399,11 @@ export function reservePippiDraw(db: any, event: any, call: LlmToolCall, offered
             const status = error instanceof DrawFailure ? error.status : undefined;
             traceEvent('TOOL', 'pippi_draw_failed', { status: 'error', code, upstreamStatus: status, model: decoded.model });
             if (!allowed(readDb())) return;
-            const reason = notices[code] || (status === 401 || status === 403
-              ? 'OpenAI 拒绝了这个模型或凭据，没有自动换模型。'
-              : status === 429 ? 'OpenAI 暂时限流或额度不足，没有自动重试。'
-                : '这次没画出来，没有自动重试。');
-            await sendResult(position + reason);
+            const reason = drawFailureFacts[code] || (status === 401 || status === 403
+              ? '生图服务拒绝了当前模型或认证，未更换模型。'
+              : status === 429 ? '生图服务限流或额度不足，未重试。'
+                : '生图请求失败，图片未生成，未重试。');
+            await sendFailure(reason, position);
             // These affect the whole shared batch, not just this target.
             if (code === 'draw_builtin_missing' || [401, 403, 429].includes(status || 0)) return;
             continue;
@@ -396,8 +424,9 @@ export function reservePippiDraw(db: any, event: any, call: LlmToolCall, offered
   return {
     result: {
       toolCallId: call.id, ok: true, final: true,
-      content: decoded.targets.length > 1 ? '排上了，' + decoded.targets.length + ' 张分别改，出图后回你。' : '排上了，画好回你。',
+      content: `生图任务已排队，共 ${Math.max(1, decoded.targets.length)} 张，将分别处理。尚未出图。`,
     },
+    acknowledgement: decoded.acknowledgement,
     reservation: {
       start: () => {
         if (state !== 'reserved') return;
