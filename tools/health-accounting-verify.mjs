@@ -52,8 +52,9 @@ try {
     executeToolCallFn: async call => ({ toolCallId: call.id, ok: true, content: '玩家 Example\nPP: 123.45\n路径 C:\\private\\file' }) };
   const fallback = await runToolLoop(async (_db, opts) => { capturedRole = opts.traceRole; throw new Error('synthesis failure'); }, toolOptions);
   assert.equal(capturedRole, 'tool_synthesis');
-  assert.match(fallback.text, /PP: 123\.45/);
-  assert.doesNotMatch(fallback.text, /C:\\private/);
+  assert.equal(fallback.text, '');
+  assert.match(fallback.directContent, /PP: 123\.45/);
+  assert.doesNotMatch(fallback.directContent, /C:\\private/);
   const first = await runToolLoop(async () => completion('first'), toolOptions);
   const merged = mergeToolLoopResults({ ...first, images: ['old'], evidenceRequirementSatisfied: true }, { ...first, images: ['new'], evidenceRequirementSatisfied: false });
   assert.equal(merged.usage.prompt_tokens_details.cached_tokens, 144);

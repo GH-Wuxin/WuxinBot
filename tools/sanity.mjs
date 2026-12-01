@@ -48,10 +48,11 @@ async function main() {
     db.settings.onlyMentionMode = false;
     db.settings.llmProvider = 'deepseek';
     db.settings.apiBaseUrl = 'https://api.deepseek.com';
-    // Keep this fixture on a genuinely text-only model so the deterministic
-    // visual-limitation branch remains covered now that V4 Flash is visual.
+    // Exercise the visual-limitation path with a text-only model.
     db.settings.model = 'deepseek-chat';
     db.settings.apiKey = 'sanity-secret';
+    db.settings.deepseekApiKey = 'sanity-secret';
+    db.settings.deepseekApiBaseUrl = 'https://api.deepseek.com';
     db.settings.visionMode = 'auto';
     db.groups = [
       ...(db.groups || []).filter((group) => !['990001', '990002', '990003'].includes(String(group.groupId))),
@@ -111,12 +112,37 @@ async function main() {
     assert(image.replied === false, 'pure image should not reply');
 
     sent.length = 0;
-    const visualAsk = await processIncoming(event({
-      text: `[CQ:at,qq=${sanityBotQq}] 看看这张图 [图片]`,
-      atTargets: [sanityBotQq]
-    }), sendMessage);
-    assert(visualAsk.replied === true, 'explicit visual inspection request should get deterministic reply');
-    assert(sent.some((text) => text.includes('看不了') || text.includes('看不到图片') || text.includes('只能读文字') || text.includes('没有拿到可读')), 'visual limitation reply should explain limitation');
+    const nativeFetch = globalThis.fetch;
+    const authoredLimitation = '这张我没法直接认，你给我描述一下？';
+    const noticeRequests = [];
+    try {
+      globalThis.fetch = async (input, init) => {
+        const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+        assert(url.href === 'https://api.deepseek.com/chat/completions', 'visual reply should use the configured chat provider');
+        const request = JSON.parse(init.body);
+        noticeRequests.push(request);
+        const usage = { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 };
+        if (request.stream) {
+          const chunk = { id: 'sanity-stream', model: 'deepseek-chat', usage,
+            choices: [{ index: 0, delta: { content: authoredLimitation }, finish_reason: 'stop' }] };
+          return new Response('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n', {
+            headers: { 'Content-Type': 'text/event-stream' }
+          });
+        }
+        return Response.json({ id: 'sanity-reply', model: 'deepseek-chat', usage,
+          choices: [{ index: 0, message: { role: 'assistant', content: authoredLimitation }, finish_reason: 'stop' }] });
+      };
+      const visualAsk = await processIncoming(event({
+        text: `[CQ:at,qq=${sanityBotQq}] 看看这张图 [图片]`,
+        atTargets: [sanityBotQq]
+      }), sendMessage);
+      assert(visualAsk.replied === true, 'explicit visual inspection request should get a reply');
+      assert(noticeRequests.length === 1 && JSON.stringify(noticeRequests[0]).includes('当前模型无法读取图片和表情包'),
+        'the language model should receive the visual capability fact');
+      assert(sent.length === 1 && sent[0] === authoredLimitation, 'send the model-authored visual limitation');
+    } finally {
+      globalThis.fetch = nativeFetch;
+    }
 
     sent.length = 0;
     const externalBot = await processIncoming(event({
