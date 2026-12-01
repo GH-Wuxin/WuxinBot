@@ -8,6 +8,7 @@ import { activeModelName } from '../modelConfig.js';
 import { completeChat } from './llm.js';
 import { textWithoutControlPlaceholders } from './cleaning.js';
 import { runBackgroundTask } from '../backgroundTasks.js';
+import { llmWorkAllowed, LlmDisabledError, LLM_DISABLED_MESSAGE } from '../llmPolicy.js';
 
 const PROFILE_FIELDS = ['atmosphere', 'topics', 'humorStyle', 'pace', 'boundaries', 'botStrategy'];
 
@@ -50,6 +51,7 @@ export function collectGroupProfileSamples(db, groupId, limit = 120) {
 }
 
 export async function updateGroupProfile(db, groupId) {
+  if (!llmWorkAllowed(db)) return { ok: false, error: LLM_DISABLED_MESSAGE, cancelled: true };
   const pendingAtStart = Number((db.groupProfiles || []).find(p => String(p.groupId) === String(groupId))?.pendingMessageCount || 0);
   const samples = collectGroupProfileSamples(db, groupId, tokenSaving(db) ? 40 : 150);
   if (!samples || samples.length < 10) return { ok: false, error: '群聊消息太少（至少需要 10 条有内容的用户发言）' };
@@ -143,7 +145,7 @@ export async function updateGroupProfile(db, groupId) {
 
     return { ok: true, profile, sampleCount: samples.length };
   } catch (error) {
-    return { ok: false, error: error.message };
+    return { ok: false, error: error.message, cancelled: error instanceof LlmDisabledError };
   }
 }
 
@@ -184,13 +186,14 @@ export function incrementGroupProfilePending(db, groupId, eventText) {
   // Check threshold outside the write lock
   const updated = readDb();
   const profile = (updated.groupProfiles || []).find((p) => String(p.groupId) === String(groupId));
-  if (profile && profile.enabled !== false && profile.pendingMessageCount >= threshold) {
+  if (llmWorkAllowed(updated) && profile && profile.enabled !== false && profile.pendingMessageCount >= threshold) {
     void runBackgroundTask('group-profile.auto-update', () => maybeAutoUpdateGroupProfile(groupId));
   }
 }
 
 export async function maybeAutoUpdateGroupProfile(groupId) {
   const db = readDb();
+  if (!llmWorkAllowed(db)) return;
   const gp = (db.groupProfiles || []).find((p) => String(p.groupId) === String(groupId));
   if (!gp || gp.enabled === false) return;
   const threshold = groupProfileThreshold(db);
@@ -198,6 +201,8 @@ export async function maybeAutoUpdateGroupProfile(groupId) {
   let admitted = false;
   updateDb(draft => { admitted = claimProfileAttempt(draft, 'group:' + groupId, gp.lastAutoUpdateAt); });
   if (!admitted) return;
+  const previousStatus = gp.lastUpdateStatus || '';
+  const previousError = gp.lastUpdateError || '';
   // The persisted attempt timestamp prevents duplicate and failed retries.
   updateDb((draft) => {
     const p = (draft.groupProfiles || []).find((x) => String(x.groupId) === String(groupId));
@@ -208,6 +213,17 @@ export async function maybeAutoUpdateGroupProfile(groupId) {
   });
   try {
     const result = await updateGroupProfile(db, groupId);
+    if (result.cancelled) {
+      updateDb(draft => {
+        delete draft.profileAutoAttempts?.['group:' + groupId];
+        const p = (draft.groupProfiles || []).find(x => String(x.groupId) === String(groupId));
+        if (p?.lastUpdateStatus === 'running') {
+          p.lastUpdateStatus = previousStatus;
+          p.lastUpdateError = previousError;
+        }
+      });
+      return;
+    }
     if (result.ok && !tokenSaving(readDb())) updateDb(draft => { delete draft.profileAutoAttempts?.['group:' + groupId]; });
     if (!result.ok) {
       updateDb((draft) => {

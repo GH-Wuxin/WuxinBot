@@ -3,9 +3,10 @@
 // Extracted from bot.ts.
 import { tokenSaving, savingMemoryThresholds, savingMemoryDue } from './tokenSaving.js';
 import { registerPublicFeature } from './features.js';
+import { llmWorkAllowed, llmRequestSignal, LlmDisabledError, LLM_DISABLED_MESSAGE } from '../llmPolicy.js';
 
 registerPublicFeature({id:'conversation_memory',description:'按既有设置整理对话记忆和画像，在后台更新；这不是查询他群或他人私聊记录的入口。',trigger:'automatic',visibility:'public',
-  state:(db)=>db.settings?.memoryEnabled===true?'automatic':'disabled'});
+  state:(db)=>db.settings?.memoryEnabled===true&&llmWorkAllowed(db)?'automatic':'disabled'});
 import { readDb, updateDb, nowIso } from '../store.js';
 import { applyUsageTotals, usageEventFields } from '../usage.js';
 import { recordDecisionError } from '../health.js';
@@ -644,6 +645,7 @@ function autoImageMemoryBudget(db, event, policy) {
 
 async function processImageMemorySummary(event, userPolicy) {
   const db = readDb();
+  if (!llmWorkAllowed(db)) return { ok: false, skipped: true, reason: LLM_DISABLED_MESSAGE };
   if (tokenSaving(db)) return { ok: false, skipped: true, reason: '节能模式暂停自动图片记忆' };
   if (db.settings.memoryEnabled === false) return { ok: false, reason: '长期记忆已关闭' };
   if (!event.images?.length) return { ok: false, reason: '没有图片' };
@@ -692,6 +694,7 @@ async function processImageMemorySummary(event, userPolicy) {
       label: '图片记忆摘要'
     });
   } catch (error) {
+    if (error instanceof LlmDisabledError) return { ok: false, skipped: true, reason: LLM_DISABLED_MESSAGE };
     recordDecisionError(`图片记忆摘要失败：${error.message || String(error)}`);
     updateDb((draft) => {
       if (!draft.usage) draft.usage = { totalTokens: 0, promptTokens: 0, completionTokens: 0, requests: 0, replies: 0, errors: 0 };
@@ -790,7 +793,9 @@ async function processImageMemorySummary(event, userPolicy) {
  * configured daily budget and the machine's available resources.
  */
 export function maybeRecordImageMemorySummary(event, userPolicy) {
-  if (tokenSaving(readDb())) return Promise.resolve({ ok: false, skipped: true, reason: '节能模式暂停自动图片记忆' });
+  const db = readDb();
+  if (!llmWorkAllowed(db)) return Promise.resolve({ ok: false, skipped: true, reason: LLM_DISABLED_MESSAGE });
+  if (tokenSaving(db)) return Promise.resolve({ ok: false, skipped: true, reason: '节能模式暂停自动图片记忆' });
   const messageId = String(event?.messageId || '');
   const inFlightKey = messageId
     ? `${String(event?.groupId || 'private')}:${messageId}`
@@ -909,6 +914,8 @@ export function formatMemorySampleBlocks(memory, promptSamples) {
 }
 
 export async function updateMemoryProfile(db, memory, options = {}) {
+  const signal = llmRequestSignal(db, options.signal);
+  signal.throwIfAborted();
   const runId = options.runId || newRunId();
   const sourceSamples = collectProfileSamples(db, memory);
   const usedSamples = selectDiverseSamples(sourceSamples.filter((s) => s.usedForProfile && s.content), 48);
@@ -980,10 +987,10 @@ ${isLegacyProfile ? '- 旧版画像缺上下文，与上下文样本一致的保
 ${memory.profilingRule ? `- 【硬性约束】${memory.profilingRule}` : ''}` },
         { role: 'user', content: `QQ号：${memory.userId}\n昵称：${memory.nickname || memory.userId}\n\n样本统计：真实文本 ${usedSamples.length} 条，覆盖 ${sampleDayCount} 天 / ${sampleGroupCount} 个群。提示：统计来自长期历史与最近上下文混合取样，不只是最近几十条。\n\n已有长期画像：\n${existing}${useV2 ? `\n已有近期动态：\n${JSON.stringify((memory.recentDynamics || []).slice(-5).map((d) => d.topic + ': ' + d.summary))}\n\n话题聚类分析：\n${longTermBlock || '无跨场景长期候选'}\n${recentDynamicsBlock || '无短期高频话题'}` : ''}\n\n样本与上下文：\n${sampleBlocks}\n\n低权重背景：\n${cardText}` }
       ],
-      temperature: 0.2, maxTokens: 1000, timeoutMs: profileUpdateTimeoutMs(db?.settings), label: '画像更新'
+      temperature: 0.2, maxTokens: 1000, timeoutMs: profileUpdateTimeoutMs(db?.settings), label: '画像更新', signal
     });
   } catch (error) {
-    error.profileRunId = runId;
+    if (!(error instanceof LlmDisabledError)) error.profileRunId = runId;
     throw error;
   }
   writeProfileLog({ runId, event: 'profile.llm_result', userId: String(memory.userId), nickname: memory.nickname, detail: `tokens ${response.usage?.total_tokens || 0}`, meta: { usage: response.usage, outputPreview: (response.text || '').slice(0, 200) } });
@@ -1003,7 +1010,7 @@ ${memory.profilingRule ? `- 【硬性约束】${memory.profilingRule}` : ''}` },
         temperature: 0,
         maxTokens: 1200,
         timeoutMs: profileUpdateTimeoutMs(db?.settings),
-        label: '画像JSON修复'
+        label: '画像JSON修复', signal
       });
       return {
         profile: parseProfileJson(retry.text || '{}'),
@@ -1013,7 +1020,7 @@ ${memory.profilingRule ? `- 【硬性约束】${memory.profilingRule}` : ''}` },
         runId
       };
     } catch (error) {
-      error.profileRunId = runId;
+      if (!(error instanceof LlmDisabledError)) error.profileRunId = runId;
       throw error;
     }
   }
@@ -1331,12 +1338,14 @@ export function getMemoryProfileQueueStatus() {
 }
 
 export function maybeUpdateMemoryProfile(event, options = {}) {
+  const initialDb = readDb();
+  if (!llmWorkAllowed(initialDb)) return Promise.resolve({ ok: false, skipped: true, reason: LLM_DISABLED_MESSAGE });
   const userId = String(event.userId || '');
   if (!userId) return Promise.resolve({ ok: false, skipped: true, reason: '画像用户为空' });
   const existing = profileUpdatePromises.get(userId);
   if (existing) return existing;
 
-  const initialDb = readDb();
+  const signal = llmRequestSignal(initialDb);
   const initialMemory = (initialDb.memories || []).find((entry) => String(entry.userId) === userId);
   if (!initialMemory || initialMemory.enabled === false) {
     return Promise.resolve({ ok: false, skipped: true, reason: '画像不存在或已停用' });
@@ -1362,6 +1371,7 @@ export function maybeUpdateMemoryProfile(event, options = {}) {
   let scheduled;
   scheduled = enqueueProfileTask(userId, async (queuedMs) => {
     const db = readDb();
+    if (signal.aborted) return { ok: false, skipped: true, reason: LLM_DISABLED_MESSAGE, runId, queuedMs };
     const storedMemory = (db.memories || []).find((entry) => String(entry.userId) === userId);
     if (!storedMemory || storedMemory.enabled === false) {
       return { ok: false, skipped: true, reason: '画像不存在或已停用', runId, queuedMs };
@@ -1401,12 +1411,14 @@ export function maybeUpdateMemoryProfile(event, options = {}) {
       ? storedMemory
       : { ...storedMemory, profilingRule: String(options.profilingRule || '') };
     const pendingCountBefore = Number(memory.pendingCount || 0);
+    const lastAttemptAt = storedMemory.lastProfileAttemptAt;
+    const attemptAt = nowIso();
     if (tokenSaving(db)) updateDb(draft => {
       const current = (draft.memories || []).find(entry => String(entry.userId) === userId);
-      if (current) current.lastProfileAttemptAt = nowIso();
+      if (current) current.lastProfileAttemptAt = attemptAt;
     });
     try {
-      const result = await updateMemoryProfile(db, memory, { runId });
+      const result = await updateMemoryProfile(db, memory, { runId, signal });
       if (!result) return { ok: false, skipped: true, reason: '画像模型未返回结果', runId, queuedMs };
       if (tokenSaving(db)) result.pendingCountBefore = pendingCountBefore;
       // 成功一次就清零连续失败计数，下次再坏仍从 10 分钟起步。
@@ -1419,6 +1431,13 @@ export function maybeUpdateMemoryProfile(event, options = {}) {
       });
       return { ...outcome, runId, usage: result.usage || {}, queuedMs };
     } catch (error) {
+      if (error instanceof LlmDisabledError) {
+        if (tokenSaving(db)) updateDb(draft => {
+          const current = (draft.memories || []).find(entry => String(entry.userId) === userId);
+          if (current?.lastProfileAttemptAt === attemptAt) current.lastProfileAttemptAt = lastAttemptAt;
+        });
+        return { ok: false, skipped: true, reason: LLM_DISABLED_MESSAGE, runId, queuedMs };
+      }
       if (isProfileCircuitWorthyError(error)) tripProfileLlmCircuit(db, error);
       let retryAfter = '';
       let failureCount = 1;
@@ -1470,10 +1489,11 @@ export function maybeUpdateMemoryProfile(event, options = {}) {
 }
 
 export function maybeSweepDueMemoryProfiles(event) {
-  if (tokenSaving(readDb())) return { started: false, reason: '节能模式只在新增交流时更新画像' };
+  const db = readDb();
+  if (!llmWorkAllowed(db)) return { started: false, reason: LLM_DISABLED_MESSAGE };
+  if (tokenSaving(db)) return { started: false, reason: '节能模式只在新增交流时更新画像' };
   const now = Date.now();
   if (now - lastMemorySweepAt < MEMORY_SWEEP_INTERVAL_MS) return { started: false, reason: '画像补偿队列冷却中' };
-  const db = readDb();
   if (db.settings.memoryEnabled === false) return { started: false, reason: '长期记忆已关闭' };
   if (db.settings.memoryAutoSweepEnabled === false) return { started: false, reason: '画像后台补偿已关闭' };
   const target = findDueMemoryProfileTarget(db);

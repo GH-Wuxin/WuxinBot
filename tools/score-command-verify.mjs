@@ -66,6 +66,7 @@ try {
   ensureStore();
   const db = structuredClone(readDb());
   db.settings.globalPaused = false;
+  db.settings.llmEnabled = false;
   db.groups = [{ groupId: '991337', enabled: true, mode: 'osu' }];
   db.osuBindings = {
     '10001': { osuUserId: 101, osuUsername: 'Bound Player' },

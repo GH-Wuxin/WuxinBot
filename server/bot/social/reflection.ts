@@ -1,5 +1,6 @@
 import { readDb, updateDb } from '../../store.js';
 import { runBackgroundTask } from '../../backgroundTasks.js';
+import { llmWorkAllowed, LlmDisabledError } from '../../llmPolicy.js';
 import { traceEvent } from '../../requestTrace.js';
 import { completeChat, thinkingParamsForLevel } from '../llm.js';
 import { reasoningEnabledFor } from '../reasoningRouter.js';
@@ -39,7 +40,7 @@ function hasSources(db:any,snapshot:ReturnType<typeof captureSocialReflection>){
 
 /** Restart/retry recovery uses scoped message IDs; deleted evidence stays deleted. */
 export function resumeSocialReflections(now=Date.now(),invoke=completeChat){
-  const db=readDb();if(db.settings.socialV2Enabled!==true||db.settings.globalPaused||tokenSaving(db))return;
+  const db=readDb();if(!llmWorkAllowed(db)||db.settings.socialV2Enabled!==true||db.settings.globalPaused||tokenSaving(db))return;
   for(const job of [...(db.socialV2.reflectionQueue||[])]){
     if(pending.size>=MAX_PENDING)break;
     if(pending.has(job.key)||job.attempts>=3||job.lastAttemptAt&&now-Date.parse(job.lastAttemptAt)<10_000)continue;
@@ -72,9 +73,10 @@ export function captureSocialReflection(event: SocialEvent) {
 /** No sends and no participation changes are permitted in detached reflection. */
 export function queueSocialReflection(snapshot: ReturnType<typeof captureSocialReflection>, outcome: {action:SocialAction;replied:boolean}, invoke=completeChat) {
   const event=snapshot.event, key=`${snapshot.scope}/${event.userId}/${snapshot.ids.join(',')}`;
-  if(pending.has(key)||isReplyProcessAborted()||tokenSaving(readDb()))return;
-  if(snapshot.ids.some(id=>readDb().socialV2.processed.includes(`${snapshot.scope}/${event.userId}/${id}`)))return;
-  const saved=readDb().socialV2.reflectionQueue?.find(j=>j.key===key);
+  const current = readDb();
+  if(!llmWorkAllowed(current)||pending.has(key)||isReplyProcessAborted()||tokenSaving(current))return;
+  if(snapshot.ids.some(id=>current.socialV2.processed.includes(`${snapshot.scope}/${event.userId}/${id}`)))return;
+  const saved=current.socialV2.reflectionQueue?.find(j=>j.key===key);
   if(saved?.attempts>=3)return;
   const queuedAt=saved?.queuedAt||new Date().toISOString();
   if(!saved)updateDb(db=>{
@@ -94,7 +96,7 @@ export function queueSocialReflection(snapshot: ReturnType<typeof captureSocialR
     // completed while it was waiting; only records created after this read are
     // excluded as future anomalies.
     const snapshotAt=new Date().toISOString();
-    if(db.settings.socialV2Enabled!==true||db.settings.globalPaused||tokenSaving(db))return;
+    if(!llmWorkAllowed(db)||db.settings.socialV2Enabled!==true||db.settings.globalPaused||tokenSaving(db))return;
     if(!hasSources(db,snapshot)){removeSaved(key);return;}
     if(messageAccount(db,event)!==snapshot.account||event.type==='private'&&!isSystemOwner(db,event)){removeSaved(key);return;}
     if(event.type==='group'&&!db.groups.some(g=>String(g.groupId)===String(event.groupId)&&g.enabled)){removeSaved(key);return;}
@@ -113,7 +115,18 @@ export function queueSocialReflection(snapshot: ReturnType<typeof captureSocialR
         selfContext:selfContext(db,snapshot.scope,event.userId),timeline:snapshot.timeline})}],
       maxTokens:8192,timeoutMs:60_000,requestMaxRetries:0,retryOnEmpty:false,temperature:0.2,
       ...thinkingParamsForLevel('low',reasoningEnabledFor(db)),responseFormat:{type:'json_object'},
-      promptModule:'general',label:'Pippi 后台关系整理',tracePurpose:'social_reflection',traceRole:'background'});
+      promptModule:'general',label:'Pippi 后台关系整理',tracePurpose:'social_reflection',traceRole:'background'}).catch(error => {
+      if (!(error instanceof LlmDisabledError)) throw error;
+      updateDb(draft => {
+        const queued = draft.socialV2.reflectionQueue?.find(entry => entry.key === key);
+        if (queued) {
+          queued.attempts -= 1;
+          queued.lastAttemptAt = saved?.lastAttemptAt;
+        }
+      });
+      return undefined;
+    });
+    if (!result || !llmWorkAllowed(readDb())) return;
     const assessment=parseSocialAssessment(result.text,[...new Set([...snapshot.ids,...snapshot.timeline.map(m=>m.messageId)])],isSystemOwner(db,event),snapshot.ids);
     assessment.action=outcome.action;
     updateDb(draft=>{

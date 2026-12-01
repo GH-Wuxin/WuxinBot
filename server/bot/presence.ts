@@ -9,10 +9,11 @@
 import crypto from 'node:crypto';
 import { getDataDir, readDb, updateDb } from '../store.js';
 import { runBackgroundTask } from '../backgroundTasks.js';
+import { llmWorkAllowed, LlmDisabledError } from '../llmPolicy.js';
 import { registerPublicFeature } from './features.js';
 
 registerPublicFeature({id:'presence',description:'在已开启的群聊中理解上下文、氛围和正在讨论的事情，相关整理在后台进行；不会公开其他会话的记录。',trigger:'automatic',visibility:'public',
-  state:(db,event)=>shouldObserve(db,event)?'automatic':'disabled'});
+  state:(db,event)=>llmWorkAllowed(db)&&shouldObserve(db,event)?'automatic':'disabled'});
 import { completeChat } from './llm.js';
 import type { BotEvent } from '../types.js';
 import type {
@@ -295,7 +296,7 @@ export function observeMessage(event: BotEvent, options: { schedule?: boolean } 
     if (runtime.pending.length > MAX_PENDING) runtime.pending.splice(0, runtime.pending.length - MAX_PENDING);
     groupState.updatedAt = at;
     state.updatedAt = at;
-    if (options.schedule !== false) scheduleBatch(runtime);
+    if (options.schedule !== false && llmWorkAllowed(db)) scheduleBatch(runtime);
   } catch (error) {
     // Observation must never break normal message handling.
     console.error('[presence] observe failed:', String((error as any)?.message || error).slice(0, 300));
@@ -625,6 +626,8 @@ function persistState(state: PresenceState) {
 export async function flushPresence(groupId: string, options: { invoke?: typeof completeChat } = {}): Promise<void> {
   const runtime = runtimeFor(groupId);
   if (runtime.batchInflight || !runtime.pending.length) return;
+  const db = readDb();
+  if (db.settings.presenceEnabled !== true || !llmWorkAllowed(db)) return;
   const now = Date.now();
   if (now < runtime.failureUntil) return;
   if (now - runtime.batchWindowStart >= 3600_000) {
@@ -633,8 +636,6 @@ export async function flushPresence(groupId: string, options: { invoke?: typeof 
   }
   if (runtime.batchCount >= 30) return;
   runtime.batchCount += 1;
-  const db = readDb();
-  if (db.settings.presenceEnabled !== true) return;
   const state = stateFor(db);
   const group = groupFor(state, groupId);
   const batch = runtime.pending.splice(0, BATCH_SIZE);
@@ -654,6 +655,10 @@ export async function flushPresence(groupId: string, options: { invoke?: typeof 
       scheduleReflection(runtime);
     }
   } catch (error) {
+    if (error instanceof LlmDisabledError) {
+      runtime.batchCount -= 1;
+      return;
+    }
     // Back off instead of retrying every message. The pending batch is dropped;
     // deterministic micro-effects already happened.
     runtime.failureUntil = Date.now() + FAILURE_BACKOFF_MS;
@@ -661,7 +666,7 @@ export async function flushPresence(groupId: string, options: { invoke?: typeof 
     console.error('[presence] batch failed:', runtime.failureReason);
   } finally {
     runtime.batchInflight = false;
-    if (runtime.pending.length) scheduleBatch(runtime);
+    if (runtime.pending.length && llmWorkAllowed(readDb())) scheduleBatch(runtime);
   }
 }
 
@@ -676,7 +681,7 @@ export async function reflectPresence(groupId: string, options: { invoke?: typeo
   }
   if (runtime.reflectionCount >= 3) return;
   const db = readDb();
-  if (db.settings.presenceEnabled !== true) return;
+  if (db.settings.presenceEnabled !== true || !llmWorkAllowed(db)) return;
   const state = stateFor(db);
   const group = groupFor(state, groupId);
   if (!options.force) {
@@ -692,6 +697,10 @@ export async function reflectPresence(groupId: string, options: { invoke?: typeo
     runtime.lastPersistAt = Date.now();
     persistState(state);
   } catch (error) {
+    if (error instanceof LlmDisabledError) {
+      runtime.reflectionCount -= 1;
+      return;
+    }
     runtime.failureUntil = Date.now() + FAILURE_BACKOFF_MS;
     runtime.failureReason = String((error as any)?.message || error).slice(0, 300);
     console.error('[presence] reflection failed:', runtime.failureReason);

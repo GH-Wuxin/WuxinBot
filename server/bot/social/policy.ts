@@ -4,6 +4,7 @@ import { getUserPolicy } from '../gate.js';
 import { textWithoutControlPlaceholders } from '../cleaning.js';
 import { isSystemOwner } from './state.js';
 import { isVerifiedSelfQuote, messageInConversation, messageAccount } from '../../messageFacts.js';
+import { isLlmEnabled, llmWorkAllowed, LLM_DISABLED_MESSAGE } from '../../llmPolicy.js';
 import type { SocialEvent } from './types.js';
 
 /**
@@ -15,9 +16,10 @@ import type { SocialEvent } from './types.js';
 export const AMBIENT_COOLDOWN_MS = 120 * 60_000;
 
 export function participationStatus(db: any, group: any) {
-  const mode = !group?.enabled || db.settings.globalPaused ? 'silent'
+  const mode = !group?.enabled || db.settings.globalPaused || !isLlmEnabled(db) ? 'silent'
     : db.settings.socialV2Enabled !== true && ['light', 'natural'].includes(group.mode) ? 'mention' : group.mode;
   const reason = db.settings.globalPaused ? '全局暂停中' : !group?.enabled ? '本群未启用'
+    : !isLlmEnabled(db) ? LLM_DISABLED_MESSAGE
     : mode !== group.mode ? '自然接话已关闭，仅回应提及' : '';
   return { mode, reason };
 }
@@ -25,6 +27,7 @@ export function participationStatus(db: any, group: any) {
 /** Deterministic boundaries only. Meaning and participation are decided by the model. */
 export function chatAdmissionReason(db: any, event: SocialEvent, direct: boolean): string {
   if (db.settings.globalPaused) return '机器人处于全局暂停状态';
+  if (!llmWorkAllowed(db)) return LLM_DISABLED_MESSAGE;
   if (event.type === 'private') return isSystemOwner(db, event) ? '' : '私聊仅对 Owner 开放';
   const group = db.groups.find((g) => String(g.groupId) === String(event.groupId));
   if (!group?.enabled) return '这个群没有启用机器人';

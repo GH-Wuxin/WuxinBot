@@ -19,7 +19,7 @@ import {
   openAIResponsesReasoningEffort,
   shouldUseOpenAIResponses,
 } from './openaiResponses.js';
-import { waitForLlmInvocation, markTurnFallback, hasTurnFallback } from '../llmPolicy.js';
+import { waitForLlmInvocation, markTurnFallback, hasTurnFallback, llmRequestSignal, LlmDisabledError } from '../llmPolicy.js';
 import { applyModulePersonality, beginPromptCall, finishPromptCall, resolvePromptModule } from '../promptStudio.js';
 import {
   currentRequestTraceId,
@@ -326,8 +326,8 @@ async function bufferToDataUrl(buffer, mime, maxBytes) {
   return `data:${mime};base64,${Buffer.from(buffer).toString('base64')}`;
 }
 
-async function fetchImageAsDataUrl(url, timeoutMs, maxBytes) {
-  const { response, bytes } = await fetchBoundedBody(url, {}, timeoutMs, maxBytes);
+async function fetchImageAsDataUrl(url, timeoutMs, maxBytes, signal) {
+  const { response, bytes } = await fetchBoundedBody(url, { signal }, timeoutMs, maxBytes);
   if (!response.ok) throw new Error(`图片下载失败 ${response.status}`);
   const mime = response.headers.get('content-type')?.split(';')[0] || imageMimeFromRef(url);
   return bufferToDataUrl(bytes, mime, maxBytes);
@@ -368,15 +368,15 @@ export async function resolveVisionImageUrl(db, image, options = {}) {
   if (transport === 'data') {
     if (url) {
       if (url.startsWith('data:')) return url;
-      return fetchImageAsDataUrl(url, timeoutMs, maxBytes);
+      return fetchImageAsDataUrl(url, timeoutMs, maxBytes, options.signal);
     }
     if (file) return localImageAsDataUrl(file, maxBytes);
   }
   if (url) {
     if (url.startsWith('data:')) return url;
-    if (isQqImageHost(url)) return fetchImageAsDataUrl(url, timeoutMs, maxBytes);
+    if (isQqImageHost(url)) return fetchImageAsDataUrl(url, timeoutMs, maxBytes, options.signal);
     if (!isProbablyLocalUrl(url)) return url;
-    return fetchImageAsDataUrl(url, timeoutMs, maxBytes);
+    return fetchImageAsDataUrl(url, timeoutMs, maxBytes, options.signal);
   }
   if (file) return localImageAsDataUrl(file, maxBytes);
   throw new Error('图片缺少 url/file');
@@ -392,12 +392,14 @@ export async function attachVisionImages(db, messages, images = [], options = {}
   const errors = [];
   const deadline = Date.now() + Math.max(1, Math.min(30_000, Number(db.settings.visionImageTimeoutMs || 8000), options.timeoutMs ?? Infinity));
   for (const image of images.slice(0, maxImages)) {
+    options.signal?.throwIfAborted();
     try {
       const visionRemainingMs = deadline - Date.now();
       if (visionRemainingMs <= 0) { errors.push('图片准备阶段超时'); break; }
       const url = await withTimeout(resolveVisionImageUrl(db, image, { ...options, visionRemainingMs }), visionRemainingMs, '图片准备');
       usable.push({ type: 'image_url', image_url: { url } });
     } catch (error) {
+      options.signal?.throwIfAborted();
       errors.push(String(error?.message || error));
     }
   }
@@ -463,8 +465,10 @@ export function shouldSetTemperature(provider: string, baseURL: unknown): boolea
 }
 
 export async function completeChat(db, options = {}) {
+  const signal = llmRequestSignal(db, options.signal);
+  signal.throwIfAborted();
   assertSavingApiAvailable(db);
-  options = savingLlmOptions(db, options);
+  options = savingLlmOptions(db, { ...options, signal });
   if (!options.promptStudioApplied) {
     const promptModule = resolvePromptModule(options);
     options = {
@@ -500,7 +504,7 @@ export async function completeChat(db, options = {}) {
       traceEvent('MODEL', 'provider_fallback_reused', { provider: 'codex-app-server', reason: 'earlier failure in same turn' });
       return runFallback('本轮沿用已成功的备用供应商');
     }
-    const reservation = await waitForLlmInvocation(Number(options.timeoutMs || db.settings.codexTimeoutMs || 90_000));
+    const reservation = await waitForLlmInvocation(Number(options.timeoutMs || db.settings.codexTimeoutMs || 90_000), signal);
     const invocationId = crypto.randomUUID();
     const started = Date.now();
     const invocationConfig = codexInvocationConfig(db.settings, options);
@@ -522,9 +526,11 @@ export async function completeChat(db, options = {}) {
       unsupportedOptions: invocationConfig.unsupportedOptions,
     });
     try {
+      signal.throwIfAborted();
       const codexMessages = normalizeLlmMessages(
         await attachVisionImages(db, options.messages || [], options.visionImages || [], { ...options, timeoutMs: reservation.remainingMs() })
       );
+      signal.throwIfAborted();
       if (reservation.remainingMs() <= 0) throw new Error('LLM_TURN_BUDGET_EXHAUSTED: 图片准备耗尽调用时限');
       const promptCallId = beginPromptCall({
         id: invocationId,
@@ -537,6 +543,7 @@ export async function completeChat(db, options = {}) {
       });
       if (promptCallId) traceEvent('PROMPT', 'prompt_snapshot_created', { promptCallId, moduleId: promptModule.id, messageCount: codexMessages.length, toolCount: options.tools?.length || 0 });
       const result = await completeCodexAppServerChat(db, { ...options, messages: codexMessages, timeoutMs: reservation.remainingMs() });
+      signal.throwIfAborted();
       finishPromptCall(promptCallId, {
         status: 'ok', provider: result.provider, model: result.model,
         response: extractProviderResponseTrace(result.raw, drawEnabled), durationMs: Date.now() - started,
@@ -566,11 +573,13 @@ export async function completeChat(db, options = {}) {
         }),
       };
     } catch (error) {
+      const usage = error?.usage;
+      if (signal.reason instanceof LlmDisabledError) error = signal.reason;
       const message = String(error?.message || error?.code || error);
       finishPromptCall(invocationId, { status: 'error', error: message, provider: 'codex-app-server', model, durationMs: Date.now() - started });
       recordLlmInvocation({ invocationId, provider: 'codex-app-server', model,
-        purpose: options.tracePurpose || options.label || 'assistant', startedAt: started, error, usage: error?.usage });
-      recordLlmError(message);
+        purpose: options.tracePurpose || options.label || 'assistant', startedAt: started, error, usage });
+      if (!(error instanceof LlmDisabledError)) recordLlmError(message);
       traceEvent('MODEL', 'model_call_failed', {
         status: 'error',
         durationMs: Date.now() - started,
@@ -582,12 +591,14 @@ export async function completeChat(db, options = {}) {
         model,
         error: message,
       });
+      if (signal.aborted) throw signal.reason;
       if (db.settings.codexFallbackEnabled === false || options.codexFallbackAttempt) throw error;
       if (message.includes('LLM_TURN_BUDGET_EXHAUSTED')) throw error;
       reservation.release();
       try {
         return await runFallback(message);
       } catch (fallbackError) {
+        signal.throwIfAborted();
         throw new Error(`Codex 调用失败：${message}；旧供应商自动降级也失败：${String(fallbackError?.message || fallbackError)}`);
       }
     } finally {
@@ -648,7 +659,7 @@ export async function completeChat(db, options = {}) {
 
   let providerAttempt = 0;
   const runCompletion = async (nextParams) => {
-    const reservation = await waitForLlmInvocation(Number(options.timeoutMs || 45_000) + 1000);
+    const reservation = await waitForLlmInvocation(Number(options.timeoutMs || 45_000) + 1000, signal);
     providerAttempt += 1;
     const invocationId = crypto.randomUUID();
     const invocationStarted = Date.now();
@@ -704,11 +715,12 @@ export async function completeChat(db, options = {}) {
     // `signal` to the per-attempt fetch and re-checks it before every attempt,
     // so an abort during backoff prevents the next HTTP request entirely.
     const controller = new AbortController();
-    const abortFromCaller = () => controller.abort();
-    if (options.signal?.aborted) controller.abort();
-    else options.signal?.addEventListener('abort', abortFromCaller, { once: true });
+    const abortFromCaller = () => controller.abort(signal.reason);
+    if (signal.aborted) abortFromCaller();
+    else signal.addEventListener('abort', abortFromCaller, { once: true });
     const timer = setTimeout(() => controller.abort(), outerTimeoutMs);
     try {
+      signal.throwIfAborted();
       let response: any;
       if (useResponses) {
         const responsesParams = buildOpenAIResponsesParams(nextParams, messages, options);
@@ -822,6 +834,7 @@ export async function completeChat(db, options = {}) {
         raw: response
       };
     } catch (error) {
+      if (signal.reason instanceof LlmDisabledError) error = signal.reason;
       recordSavingApiFailure(db, error);
       finishPromptCall(promptCallId, { status: 'error', error: error?.message || String(error), provider, model: nextParams.model, durationMs: Date.now() - invocationStarted });
       traceEvent('MODEL', 'model_call_failed', {
@@ -847,7 +860,7 @@ export async function completeChat(db, options = {}) {
       throw error;
     } finally {
       clearTimeout(timer);
-      options.signal?.removeEventListener('abort', abortFromCaller);
+      signal.removeEventListener('abort', abortFromCaller);
       reservation.release();
     }
   };
@@ -889,6 +902,7 @@ export async function completeChat(db, options = {}) {
 
   try {
     const result = await retryAfterEmpty(await runCompletion(params));
+    signal.throwIfAborted();
     recordLlmSuccess(Date.now() - started);
     return {
       ...result,
@@ -902,6 +916,7 @@ export async function completeChat(db, options = {}) {
       })
     };
   } catch (error) {
+    if (error instanceof LlmDisabledError) throw error;
     recordLlmError(String(error?.message || error?.code || ''));
     const message = String(error?.message || error?.code || '');
     if (/Connection error/i.test(message) || error?.name === 'APIConnectionError') {

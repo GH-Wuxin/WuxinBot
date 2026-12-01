@@ -74,6 +74,16 @@ async function main() {
     assert(wrong.status === 401, 'wrong admin password must be rejected');
 
     const authHeaders = { 'X-Wuxin-Admin-Password': password };
+    const invalidSwitch = await request('/api/settings', { method: 'POST', headers: authHeaders, body: { llmEnabled: 'false' } });
+    assert(invalidSwitch.status === 400, 'the LLM switch must be a boolean');
+    await request('/api/settings', { method: 'POST', headers: authHeaders, body: { llmEnabled: false } });
+    const disabled = await (await request('/api/state', { headers: authHeaders })).json();
+    assert(disabled.db.settings.llmEnabled === false, 'the LLM switch must stay off after a state refresh');
+    assert(disabled.db.settings.globalPaused === false, 'the LLM switch must not change global pause');
+    const recalc = await (await request('/api/recalc', { method: 'POST', headers: authHeaders })).json();
+    assert(recalc.ok === false && recalc.error === '全局 LLM 已关闭', 'disabled LLM must block manual profile recalculation');
+    const enabled = await (await request('/api/settings', { method: 'POST', headers: authHeaders, body: { llmEnabled: true } })).json();
+    assert(enabled.db.settings.llmEnabled === true, 'the LLM switch must be reversible');
     const invalidSaving = await request('/api/settings', { method: 'POST', headers: authHeaders, body: { tokenSavingMode: 'true' } });
     assert(invalidSaving.status === 400, 'token saving flag must be a boolean');
     const enabledSaving = await request('/api/settings', { method: 'POST', headers: authHeaders, body: { tokenSavingMode: true } });

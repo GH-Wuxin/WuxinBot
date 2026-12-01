@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { buildCodexAdapterInput, mapCodexTokenUsage, parseCodexAdapterEnvelope } from '../server/codexAppServer.ts';
+import { buildCodexAdapterInput, completeCodexAppServerChat, mapCodexTokenUsage, parseCodexAdapterEnvelope } from '../server/codexAppServer.ts';
+import { LlmDisabledError } from '../server/llmPolicy.ts';
 import { activeModelName, activateModelProfile, updateProviderSettings } from '../server/modelConfig.ts';
 import { modelSupportsVision } from '../server/bot/prompt.ts';
 import { buildPippiPrompt } from '../server/bot/persona.ts';
@@ -10,6 +11,34 @@ function commonPrefixLength(left, right) {
   while (index < limit && left[index] === right[index]) index += 1;
   return index;
 }
+
+const controller = new AbortController();
+const { promise: turnStarted, resolve: notifyStart } = Promise.withResolvers();
+const { promise: turnResponse, resolve: acknowledgeTurn } = Promise.withResolvers();
+const interrupts = [];
+let runningTurns = 0;
+const rpc = {
+  beginWuxinTurn: () => { runningTurns++; },
+  endWuxinTurn: () => { runningTurns--; },
+  getGeneration: () => 1,
+  isRunning: () => true,
+  onFailure: () => () => {},
+  onEvent: () => () => {},
+  async request(method, params) {
+    if (method === 'thread/start') return { thread: { id: 'thread-fixture' } };
+    if (method === 'turn/start') { notifyStart(); return turnResponse; }
+    assert.equal(method, 'turn/interrupt');
+    interrupts.push(params);
+  },
+};
+const aborted = assert.rejects(completeCodexAppServerChat({ settings: {} }, { signal: controller.signal }, rpc), { code: 'LLM_DISABLED' });
+await turnStarted;
+controller.abort(new LlmDisabledError());
+acknowledgeTurn({ turn: { id: 'turn-fixture' } });
+await aborted;
+assert.deepEqual(interrupts, [{ threadId: 'thread-fixture', turnId: 'turn-fixture' }]);
+assert.equal(runningTurns, 0);
+console.log('PASS Codex cancels a turn even when its identifier arrives after the LLM switch turns off');
 
 const input = buildCodexAdapterInput([
   { role: 'system', content: 'Use Chinese.' },

@@ -9,15 +9,13 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const executablePath = [process.env.WUXIN_TEST_BROWSER, 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
   '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', chromium.executablePath()].find(p => p && fs.existsSync(p));
 assert.ok(executablePath, 'Headless Chromium required');
-const initial = { settings: { tokenSavingMode: false, memoryUpdateEvery: 30, pippiActivityEnabled: true }, usage: {}, usageStats: {}, groups: [], messages: [], experience: {} };
+const initial = { settings: { globalPaused: false, effectiveModel: 'deepseek-v4-flash',
+  tokenSavingMode: false, memoryUpdateEvery: 30, pippiActivityEnabled: true }, usage: {}, usageStats: {}, groups: [], messages: [], experience: {} };
 const bundle = await build({ stdin: { resolveDir: root, loader: 'jsx', contents: `
-  import React from 'react'; import {createRoot} from 'react-dom/client'; import {api} from './src/lib/api.js';
-  import {DashboardPage} from './src/pages/Dashboard/index.jsx';
-  import './src/styles/tokens.css'; import './src/styles/globals.css'; import './src/styles/components.css';
-  import './src/styles/prototype.css'; import './src/styles/overrides.css';
-  function Fixture(){const [db,setDb]=React.useState(${JSON.stringify(initial)}); return <DashboardPage db={db} oneBot={{}}
-    refreshState={async()=>{}} onNavigate={()=>{}} saveSettings={async patch=>{const result=await api('/api/settings',{method:'POST',body:patch});setDb(result.db);}}/>;}
-  createRoot(document.getElementById('root')).render(<Fixture/>);` }, bundle: true, write: false, outdir: 'out' });
+  import React from 'react'; import {createRoot} from 'react-dom/client';
+  import {App} from './src/App.jsx';
+  createRoot(document.getElementById('root')).render(<App/>);` }, bundle: true, write: false, outdir: 'out',
+  define: { 'import.meta.env.DEV': 'false' } });
 let fail = false; const patches = [], current = structuredClone(initial);
 const server = http.createServer(async (req, res) => {
   const file = bundle.outputFiles.find(f => '/' + path.basename(f.path) === req.url);
@@ -28,7 +26,11 @@ const server = http.createServer(async (req, res) => {
     if (req.url === '/api/settings') {
       if (fail) { res.statusCode = 500; return res.end(JSON.stringify({ ok: false, error: '测试保存失败' })); }
       const patch = JSON.parse(raw); patches.push(patch); Object.assign(current.settings, patch);
-      return res.end(JSON.stringify({ ok: true, db: current }));
+      return res.end(JSON.stringify({ ok: true, db: current, revision: String(patches.length) }));
+    }
+    if (req.url === '/api/state' || req.url === '/api/state/revision') {
+      return res.end(JSON.stringify({ ok: true, db: current, revision: String(patches.length),
+        oneBot: { connected: true, accountOnline: true } }));
     }
     return res.end(JSON.stringify({ ok: true, llm: {} }));
   }
@@ -52,4 +54,31 @@ try {
   await page.getByRole('button', { name: '开启节能模式', exact: true }).waitFor(); assert.equal(current.settings.tokenSavingMode, false);
   assert.equal(await page.getByText(/画像仍会更新/).count(), 0); assert.deepEqual(errors, []);
   console.log('PASS overview saving toggle: immediate save, failure feedback, original preferences retained');
+
+  const button = page.getByRole('button', { name: '全局 LLM', exact: true });
+  await page.getByRole('button', { name: '全局 LLM', pressed: true }).waitFor();
+  await button.click();
+  await page.getByRole('button', { name: '全局 LLM', pressed: false }).waitFor();
+  assert.equal(await button.innerText(), 'LLM 关闭');
+  assert.deepEqual(patches.at(-1), { llmEnabled: false });
+  assert.equal(current.settings.globalPaused, false);
+  assert.ok(await page.getByRole('button', { name: '暂停', exact: true }).isVisible());
+  assert.ok(await page.getByText('已连接 · deepseek-v4-flash', { exact: true }).isVisible());
+  fail = true;
+  await button.click();
+  await page.getByRole('alert').filter({ hasText: 'LLM 开关保存失败' }).waitFor();
+  assert.equal(await button.getAttribute('aria-pressed'), 'false');
+  fail = false;
+  await button.click();
+  await page.getByRole('button', { name: '全局 LLM', pressed: true }).waitFor();
+  assert.deepEqual(patches.at(-1), { llmEnabled: true });
+  assert.deepEqual(errors, []);
+  for (const width of [1360, 1080, 390]) {
+    await page.setViewportSize({ width, height: 750 });
+    const toggleBox = await button.boundingBox();
+    const pauseBox = await page.locator('#pauseBtn').boundingBox();
+    assert.ok(toggleBox.x + toggleBox.width <= pauseBox.x && pauseBox.x + pauseBox.width <= width,
+      `LLM and pause controls must fit at ${width}px`);
+  }
+  console.log('PASS global LLM toggle: default on, save and recover, global pause and connection preserved');
 } finally { await browser?.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }

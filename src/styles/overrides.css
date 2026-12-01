@@ -1,5 +1,25 @@
 /* 对原型样式的最小修正，不改原型本体。 */
 
+#llmToggleBtn, #pauseBtn { white-space: nowrap; }
+
+@media (max-width: 1200px) {
+  .topbar { gap: 12px; padding-inline: 16px; }
+  .topbar .brand-tag { display: none; }
+  .topbar .tab { padding-inline: 10px; white-space: nowrap; }
+  .topbar .shell-search { flex: 1 1 160px; min-width: 64px; max-width: 220px; margin-left: 0; }
+  .topbar .shell-search input, .topbar .shell-search input:focus { width: 100%; }
+  .topbar-right { flex-shrink: 0; gap: 8px; }
+  .topbar .status-text { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+
+@media (max-width: 680px) {
+  .topbar .status-text { display: none; }
+}
+
+@media (max-width: 460px) {
+  .topbar .brand-name { display: none; }
+}
+
 /* 原型用字体字符 "⌕" 做放大镜，字形基线和 34px 输入框对不齐；
    换成居中的 SVG，位置和尺寸保持一致。 */
 .shell-search::before { content: none; }

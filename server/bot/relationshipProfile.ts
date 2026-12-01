@@ -11,6 +11,7 @@ import { completeChat } from './llm.js';
 import { findRecentInteractionPairs } from './signals.js';
 import { textWithoutControlPlaceholders } from './cleaning.js';
 import { runBackgroundTask } from '../backgroundTasks.js';
+import { llmWorkAllowed, LlmDisabledError, LLM_DISABLED_MESSAGE } from '../llmPolicy.js';
 
 let autoUpdateLock = new Set();
 
@@ -73,6 +74,7 @@ export function incrementPairPending(db, groupId, userId) {
   }
   // Only reconsider pairs that received new evidence in this conversation.
   const updated = readDb();
+  if (!llmWorkAllowed(updated)) return;
   const counts = updated.pendingPairCounts || {};
   for (const [pKey, count] of Object.entries(counts)) {
     const parsed = parseRelationshipPendingKey(pKey);
@@ -92,7 +94,9 @@ export function incrementPairPending(db, groupId, userId) {
       void runBackgroundTask('relationship-profile.auto-update', async () => {
         try {
           const result = await updateRelationshipProfile(readDb(), parsed.groupId, parsed.userA, parsed.userB);
-          if (result.ok) {
+          if (result.cancelled) {
+            updateDb(draft => { delete draft.profileAutoAttempts?.['pair:' + pKey]; });
+          } else if (result.ok) {
             updateDb((draft) => {
               if (draft.pendingPairCounts) draft.pendingPairCounts[pKey] = Math.max(0, Number(draft.pendingPairCounts[pKey] || 0) - Number(count));
               if (!tokenSaving(draft)) delete draft.profileAutoAttempts?.['pair:' + pKey];
@@ -209,6 +213,7 @@ export function isSubstantiveRelationshipProfile(profile) {
 }
 
 export async function updateRelationshipProfile(db, groupId, userA, userB) {
+  if (!llmWorkAllowed(db)) return { ok: false, error: LLM_DISABLED_MESSAGE, cancelled: true };
   const pairKey = [String(userA), String(userB)].sort().join(':');
   const samples = collectPairSamples(db, groupId, userA, userB, tokenSaving(db) ? 24 : 40);
   if (!samples || samples.length < 6) {
@@ -299,7 +304,7 @@ export async function updateRelationshipProfile(db, groupId, userA, userB) {
 
     return { ok: true, profile: cleaned.interactionStyle, sampleCount: samples.length };
   } catch (error) {
-    return { ok: false, error: error.message };
+    return { ok: false, error: error.message, cancelled: error instanceof LlmDisabledError };
   }
 }
 

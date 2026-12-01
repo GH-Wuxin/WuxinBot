@@ -1,4 +1,4 @@
-import { runDetachedFromTurnPolicy } from './llmPolicy.js';
+import { runDetachedFromTurnPolicy, LlmDisabledError } from './llmPolicy.js';
 
 type BackgroundTaskRecord = {
   id: string;
@@ -41,10 +41,9 @@ export function runBackgroundTask<T>(label: string, task: () => Promise<T> | T):
   stats.started += 1;
 
   let promise: Promise<T | undefined>;
-  promise = Promise.resolve()
-    // Detached work must not inherit the inbound turn's model budget; see
-    // runDetachedFromTurnPolicy for the silent mass failure this caused.
-    .then(() => runDetachedFromTurnPolicy(task))
+  // Capture the model switch generation at scheduling time. The task still
+  // runs asynchronously with its own invocation limits.
+  promise = runDetachedFromTurnPolicy(() => Promise.resolve().then(task))
     .then(
       (value) => {
         activeTasks.delete(id);
@@ -55,6 +54,10 @@ export function runBackgroundTask<T>(label: string, task: () => Promise<T> | T):
       (error) => {
         activeTasks.delete(id);
         activePromises.delete(promise);
+        if (error instanceof LlmDisabledError) {
+          stats.completed += 1;
+          return undefined;
+        }
         stats.failed += 1;
         stats.lastFailureAt = new Date().toISOString();
         stats.lastFailureLabel = taskLabel;

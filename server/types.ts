@@ -50,6 +50,7 @@ export interface ReplyDecision {
 
 export interface DbSettings {
   globalPaused: boolean;
+  llmEnabled?: boolean;
   socialV2Enabled?: boolean;
   tokenSavingMode?: boolean;
   presenceEnabled?: boolean;

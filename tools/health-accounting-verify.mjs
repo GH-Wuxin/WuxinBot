@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createTestDataDir, cleanupTestDir } from './test-isolation.mjs';
 const dir = createTestDataDir('wuxin-health-accounting');
 const { readDb, ensureStore, updateDb, publicDb } = await import('../server/store.ts');
@@ -70,10 +71,17 @@ try {
   console.log('PASS real external-bot route: progress alone is not evidence');
 
   const requests = [];
+  let deferResponse;
   const server = http.createServer((req, res) => {
     let raw = ''; req.on('data', bytes => { raw += bytes; });
     req.on('end', () => {
       requests.push(JSON.parse(raw));
+      if (deferResponse) {
+        const defer = deferResponse;
+        deferResponse = undefined;
+        defer(res);
+        return;
+      }
       if (requests.length === 2) { res.writeHead(503); res.end('{"error":{"message":"injected failure"}}'); return; }
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify({ id: 'fixture', model: 'actual-fixture', choices: [{ message: { role: 'assistant', content: '已生成' }, finish_reason: 'stop' }], usage }));
@@ -117,6 +125,22 @@ try {
     assert.equal(nativeAttempts.length, 1, 'next round must not re-launch the failed transport');
     assert.equal(nativeAttempts[0].usageKnown, false);
     console.log('PASS completeChat fallback: missing Codex process attempted once, then successful provider reused within turn');
+
+    const { promise: started, resolve: didStart } = Promise.withResolvers();
+    const { promise: closed, resolve: didClose } = Promise.withResolvers();
+    deferResponse = res => { res.once('close', didClose); didStart(); };
+    const requestCount = requests.length;
+    const canceled = assert.rejects(completeChat(db, { ...opts, requestMaxRetries: 2 }), { code: 'LLM_DISABLED' });
+    await Promise.race([started, delay(3000, undefined, { ref: false }).then(() => assert.fail('model request did not reach the fixture'))]);
+    updateDb(draft => { draft.settings.llmEnabled = false; });
+    await canceled;
+    await Promise.race([closed, delay(3000, undefined, { ref: false }).then(() => assert.fail('model connection did not close'))]);
+    await assert.rejects(completeChat(db, opts), { code: 'LLM_DISABLED' });
+    assert.equal(requests.length, requestCount + 1, 'the old settings snapshot cannot send or retry while disabled');
+    assert.equal(getLlmAdmissionStats().active, 0);
+    updateDb(draft => { draft.settings.llmEnabled = true; });
+    assert.equal((await completeChat(db, opts)).text, '已生成');
+    console.log('PASS global LLM switch cancels the active HTTP request and blocks new calls until enabled');
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 
   withLlmTurnPolicy(() => {
@@ -157,6 +181,23 @@ try {
   releasedBackgroundClaim.release();
   assert.equal(getLlmAdmissionStats().backgroundActive, 0);
   console.log('PASS background LLM work is capped and foreground admission keeps priority');
+
+  const busySlots = Array.from({ length: 4 }, () => reserveLlmInvocation(1000));
+  try {
+    await withLlmTurnPolicy(async () => {
+      const canceled = assert.rejects(waitForLlmInvocation(1000), { code: 'LLM_DISABLED' });
+      assert.equal(getLlmAdmissionStats().waiting, 1);
+      updateDb(draft => { draft.settings.llmEnabled = false; });
+      updateDb(draft => { draft.settings.llmEnabled = true; });
+      await canceled;
+      assert.equal(getLlmAdmissionStats().waiting, 0);
+      assert.throws(() => reserveLlmInvocation(1000), { code: 'LLM_DISABLED' });
+    });
+  } finally {
+    busySlots.forEach(slot => slot.release());
+  }
+  (await waitForLlmInvocation(1000)).release();
+  console.log('PASS queued model calls stay canceled across off/on and fresh turns have capacity');
 
   assert.equal(codexInvocationConfig({ codexReasoningEffort: 'max' }, { thinking: { type: 'disabled' } }).effort, 'low');
   assert.equal(codexInvocationConfig({}, { reasoning_effort: 'high' }).effort, 'high');

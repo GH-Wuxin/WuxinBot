@@ -71,6 +71,7 @@ export const defaultCommandPermissions = {
 export const initialDb = {
   settings: {
     globalPaused: false,
+    llmEnabled: true,
     socialV2Enabled: false,
     tokenSavingMode: false,
     presenceEnabled: false,
@@ -217,6 +218,7 @@ export const initialDb = {
 
 export function normalizeDb(db) {
   const settings = db.settings || {};
+  settings.llmEnabled = settings.llmEnabled !== false;
   // Preserve the old effective restriction as an explicit group mode. The
   // retired hidden global override must never silently reopen another group.
   const legacyMentionOnly = settings.onlyMentionMode === true;

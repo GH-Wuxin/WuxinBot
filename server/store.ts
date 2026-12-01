@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { activeModelName } from './modelConfig.js';
+import { isLlmEnabled, setLlmExecutionEnabled } from './llmPolicy.js';
 import { buildOpenAIUsageStats, buildUsageStats, usageDayStart } from './usage.js';
 import { validSocialState } from './bot/social/state.js';
 import { pruneBackupFiles, resolveBackupRetention } from './backupFiles.js';
@@ -450,6 +451,7 @@ function writeAllShards(db) {
   storageMemoryBucketsEnabled = true;
   storageMemoryBucketsDataDir = getDataDir();
   cachedStore = { dataDir: getDataDir(), db: normalized, coreSignature: coreFileSignature() };
+  setLlmExecutionEnabled(isLlmEnabled(normalized));
   invalidateStoreCaches();
   return normalized;
 }
@@ -488,6 +490,7 @@ function writeDirtyShards(db, dirtyKeys: Set<string>, dirtyMemoryBuckets: Set<st
   writtenShards.push({ name: 'core', bytes: writeShardValue(buckets.get('core'), 'core') });
   recordStoreWrite('dirty', startedAtMs, writtenShards);
   cachedStore = { dataDir: getDataDir(), db, coreSignature: coreFileSignature() };
+  if (dirtyKeys.has('settings')) setLlmExecutionEnabled(isLlmEnabled(db));
   invalidateStoreCaches();
 }
 
@@ -924,6 +927,7 @@ function readDbUnlocked() {
   if (cachedStore?.dataDir === dataDir && cachedStore.coreSignature === signature) return cachedStore.db;
   const db = readLogicalDbFromDisk();
   cachedStore = { dataDir, db, coreSignature: signature };
+  setLlmExecutionEnabled(isLlmEnabled(db));
   invalidateStoreCaches();
   return db;
 }

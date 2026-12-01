@@ -24,7 +24,7 @@ import { abortReplyProcess, listReplyProcesses } from './bot/replyProcesses.js';
 import { getHealth, getRecalcProgress, startRecalc, tickRecalc, stopRecalc, finishRecalc, setBotPaused } from './health.js';
 import { getBackgroundTaskStats, runBackgroundTask, waitForBackgroundTasks } from './backgroundTasks.js';
 import { getInboundAdmissionStats, stopInboundAdmission, waitForInboundTasks } from './bot/inboundGate.js';
-import { getLlmAdmissionStats } from './llmPolicy.js';
+import { getLlmAdmissionStats, llmWorkAllowed, llmRequestSignal, LLM_DISABLED_MESSAGE } from './llmPolicy.js';
 import { getKbHealth } from './bot/knowledgeBase.js';
 import { presenceSnapshot } from './bot/presence.js';
 import { buildPippiOverview } from './bot/pippiOverview.js';
@@ -670,6 +670,7 @@ app.get('/api/diagnostics', (_req, res) => {
 });
 
 app.post('/api/settings', async (req, res) => {
+  if (req.body?.llmEnabled !== undefined && typeof req.body.llmEnabled !== 'boolean') return res.status(400).json({ ok: false, error: 'LLM 开关必须为布尔值' });
   if (req.body?.tokenSavingMode !== undefined && typeof req.body.tokenSavingMode !== 'boolean') return res.status(400).json({ ok: false, error: '节能模式必须为布尔值' });
   for (const key of ['pippiActivityEnabled']) if (req.body?.[key] !== undefined && typeof req.body[key] !== 'boolean') return res.status(400).json({ ok: false, error: '自主活动开关必须为布尔值' });
   if (req.body?.pippiActivityDailyTokens !== undefined && (!Number.isSafeInteger(req.body.pippiActivityDailyTokens) || req.body.pippiActivityDailyTokens < 1000 || req.body.pippiActivityDailyTokens > 2000000)) return res.status(400).json({ ok: false, error: '后台每日额度应为 1000–2000000 Token' });
@@ -1278,6 +1279,9 @@ setInterval(() => { decayInactiveUsers(); }, 6 * 60 * 60 * 1000);
 app.get('/api/recalc-status', (_req, res) => { res.json(ok(getRecalcProgress())); });
 
 app.post('/api/recalc', (_req, res) => {
+  const currentDb = readDb();
+  if (!llmWorkAllowed(currentDb)) return res.json({ ok: false, error: LLM_DISABLED_MESSAGE });
+  const signal = llmRequestSignal(currentDb);
   const state = getRecalcProgress();
   if (state.running) return res.json({ ok: false, error: '已经在重算中' });
   // Start in background
@@ -1285,6 +1289,7 @@ app.post('/api/recalc', (_req, res) => {
     let started = false;
     try {
       const db = readDb();
+      if (signal.aborted) return;
       const mems = (db.memories || []).filter((m) => m.enabled && (m.samples || []).filter((s) => s.usedForProfile).length >= 3);
       const gps = (db.groups || []).filter((g) => g.enabled);
       const rels = (db.relationshipProfiles || []).filter((r) => r.enabled !== false);
@@ -1296,7 +1301,7 @@ app.post('/api/recalc', (_req, res) => {
       const { updateRelationshipProfile } = await import('./bot/relationshipProfile.js');
       let memoryFailed = 0, groupFailed = 0, relationshipFailed = 0;
       for (const mem of mems) {
-        if (getRecalcProgress().stopped) break;
+        if (signal.aborted || getRecalcProgress().stopped) break;
         try {
           await maybeUpdateMemoryProfile({
             type: 'private', groupId: '', userId: String(mem.userId), nickname: mem.nickname || String(mem.userId),
@@ -1309,7 +1314,7 @@ app.post('/api/recalc', (_req, res) => {
         tickRecalc();
       }
       for (const g of gps) {
-        if (getRecalcProgress().stopped) break;
+        if (signal.aborted || getRecalcProgress().stopped) break;
         try {
           await updateGroupProfile(readDb(), g.groupId);
         } catch (error) {
@@ -1319,7 +1324,7 @@ app.post('/api/recalc', (_req, res) => {
         tickRecalc();
       }
       for (const rp of rels) {
-        if (getRecalcProgress().stopped) break;
+        if (signal.aborted || getRecalcProgress().stopped) break;
         try {
           await updateRelationshipProfile(readDb(), rp.groupId, rp.userA, rp.userB);
         } catch (error) {
@@ -1329,6 +1334,7 @@ app.post('/api/recalc', (_req, res) => {
         tickRecalc();
       }
       const failed = memoryFailed + groupFailed + relationshipFailed;
+      if (signal.aborted) stopRecalc();
       finishRecalc(getRecalcProgress().stopped ? '已停止' : (failed ? `重算完成：成功 ${total - failed}/${total}，失败 ${failed}` : '全部重算完成'));
     } catch (error) {
       const message = String(error?.message || error).slice(0, 300);

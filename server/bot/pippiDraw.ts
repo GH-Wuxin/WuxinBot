@@ -7,6 +7,7 @@ import sharp from 'sharp';
 import { runBackgroundTask } from '../backgroundTasks.js';
 import type { LlmTool, LlmToolCall, ToolResult } from '../bots/types.js';
 import { fetchBoundedBody } from '../httpBody.js';
+import { llmWorkAllowed, llmRequestSignal } from '../llmPolicy.js';
 import { conversationKey, messageAccount } from '../messageFacts.js';
 import { sourceDetails } from '../messageProvenance.js';
 import { DEEPSEEK_BASE_URL } from '../modelConfig.js';
@@ -73,7 +74,7 @@ export function pippiDrawEnabled(db: any, event: any) {
   if (event?.type !== 'group' || event?.source !== 'onebot') return false;
   const group = db?.groups?.find((g: any) => String(g.groupId) === String(event.groupId));
   return group?.enabled === true && group.pippiDrawEnabled === true
-    && !db.settings?.globalPaused && ['mention', 'light', 'natural'].includes(group.mode);
+    && llmWorkAllowed(db) && !db.settings?.globalPaused && ['mention', 'light', 'natural'].includes(group.mode);
 }
 
 function drawSources(db: any, event: any): DrawSource[] {
@@ -95,6 +96,7 @@ function usesDeepSeekApi(db: any, provider = llmProvider(db)): boolean {
 }
 
 export function buildPippiDrawCapability(db: any, event: any): DrawCapability | null {
+  if (!llmWorkAllowed(db)) return null;
   if (usesDeepSeekApi(db)) {
     return { prompt: [
       '【Pippi 生图｜当前不可用】',
@@ -217,7 +219,8 @@ async function trustedOutputFile(ref: string, root: string): Promise<string> {
   return actual;
 }
 
-async function readSource(source: DrawSource, root: string) {
+async function readSource(source: DrawSource, root: string, signal: AbortSignal) {
+  signal.throwIfAborted();
   let buffer: Buffer;
   if (source.kind === 'builtin') {
     try { buffer = await readBoundedFile(BUILTIN_REFERENCE); }
@@ -225,7 +228,7 @@ async function readSource(source: DrawSource, root: string) {
   } else {
     const url = String(source.image?.url || '');
     if (url && isAllowedDrawAttachmentUrl(url)) {
-      const result = await fetchBoundedBody(url, { redirect: 'error', cache: 'no-store' }, 12_000, MAX_IMAGE_BYTES);
+      const result = await fetchBoundedBody(url, { redirect: 'error', cache: 'no-store', signal }, 12_000, MAX_IMAGE_BYTES);
       if (!result.response.ok) throw new DrawFailure('draw_reference_unavailable');
       buffer = result.bytes;
     } else if (source.localDrawQuote && source.image?.file) {
@@ -248,7 +251,7 @@ async function readSource(source: DrawSource, root: string) {
 }
 
 async function makeImage(plan: DrawPlan, target: DrawSource | undefined,
-  read: (source: DrawSource) => ReturnType<typeof readSource>, apiKey: string) {
+  read: (source: DrawSource) => ReturnType<typeof readSource>, apiKey: string, signal: AbortSignal) {
   const inputs = [...(target ? [target] : []), ...plan.references];
   const values = { model: plan.model, prompt: plan.prompt, n: 1, size: 'auto', quality: 'medium', output_format: 'png' };
   const headers: Record<string, string> = { Authorization: 'Bearer ' + apiKey };
@@ -268,8 +271,9 @@ async function makeImage(plan: DrawPlan, target: DrawSource | undefined,
     }
     body = form;
   }
+  signal.throwIfAborted();
   const upstream = await fetchBoundedBody('https://api.openai.com/v1/images/' + (inputs.length ? 'edits' : 'generations'),
-    { method: 'POST', headers, body, redirect: 'error', cache: 'no-store' }, 240_000, MAX_RESPONSE_BYTES);
+    { method: 'POST', headers, body, redirect: 'error', cache: 'no-store', signal }, 240_000, MAX_RESPONSE_BYTES);
   if (!upstream.response.ok) throw new DrawFailure('draw_provider_error', upstream.response.status);
   const result = JSON.parse(upstream.bytes.toString('utf8'));
   const encoded = result?.data?.[0]?.b64_json;
@@ -334,6 +338,7 @@ export function reservePippiDraw(db: any, event: any, call: LlmToolCall, offered
   const decoded = decodePlan(db, event, call.function.arguments);
   if (typeof decoded === 'string') return failure(decoded);
   if (!drawApiKey(db)) return failure('draw_credential_missing');
+  const signal = llmRequestSignal(db);
   const account = messageAccount(db, event);
   const trigger = { type: event.type, source: event.source, groupId: event.groupId, messageId: event.messageId,
     userId: event.userId, nickname: event.nickname, receivedAtMs: event.receivedAtMs, socialDirect: event.socialDirect,
@@ -351,7 +356,7 @@ export function reservePippiDraw(db: any, event: any, call: LlmToolCall, offered
   });
   const replyProcess = currentReplyProcess();
   let state: 'reserved' | 'started' | 'cancelled' = 'reserved';
-  const allowed = (current: any) => !replyProcess?.aborted && messageAccount(current, trigger) === account
+  const allowed = (current: any) => !signal.aborted && !replyProcess?.aborted && messageAccount(current, trigger) === account
     && pippiDrawEnabled(current, trigger) && !chatAdmissionReason(current, trigger, Boolean(trigger.socialDirect || trigger.socialNamed));
   const sendResult = (body: string) => send(trigger, body, {
     originModule: 'pippi_draw', replyToMessageId: String(trigger.messageId), mentionSender: false,
@@ -381,7 +386,7 @@ export function reservePippiDraw(db: any, event: any, call: LlmToolCall, offered
         }
         const cache = new Map<string, ReturnType<typeof readSource>>();
         const read = (source: DrawSource) => {
-          if (!cache.has(source.id)) cache.set(source.id, readSource(source, root));
+          if (!cache.has(source.id)) cache.set(source.id, readSource(source, root, signal));
           return cache.get(source.id)!;
         };
         const targets = decoded.targets.length ? decoded.targets : [undefined];
@@ -390,11 +395,12 @@ export function reservePippiDraw(db: any, event: any, call: LlmToolCall, offered
           const position = targets.length > 1 ? '（' + (index + 1) + '/' + targets.length + '）' : '';
           let output: string;
           try {
-            const bytes = await makeImage(decoded, target, read, key);
+            const bytes = await makeImage(decoded, target, read, key, signal);
             if (!allowed(readDb())) return;
             output = path.join(root, randomUUID() + '.png');
             await fs.writeFile(output, bytes, { flag: 'wx' });
           } catch (error) {
+            if (signal.aborted) return;
             const code = error instanceof DrawFailure ? error.code : 'draw_request_failed';
             const status = error instanceof DrawFailure ? error.status : undefined;
             traceEvent('TOOL', 'pippi_draw_failed', { status: 'error', code, upstreamStatus: status, model: decoded.model });

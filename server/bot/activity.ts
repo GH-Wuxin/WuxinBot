@@ -2,11 +2,11 @@ import { tokenSaving } from './tokenSaving.js';
 import { registerPublicFeature } from './features.js';
 
 registerPublicFeature({id:'autonomous_reading',description:'可在后台阅读 osu! 官方资料；是否向群里分享仍按群聊参与规则判断。',trigger:'automatic',visibility:'public',
-  state:(db)=>pippiActivityConfig(db).enabled&&db.settings.socialV2Enabled===true&&!db.settings.globalPaused&&!tokenSaving(db)&&isOsuSearchAvailable(db)?'automatic':'disabled'});
+  state:(db)=>isLlmEnabled(db)&&pippiActivityConfig(db).enabled&&db.settings.socialV2Enabled===true&&!db.settings.globalPaused&&!tokenSaving(db)&&isOsuSearchAvailable(db)?'automatic':'disabled'});
 import crypto from 'node:crypto';
 import { readDb, updateDb } from '../store.js';
 import { runBackgroundTask } from '../backgroundTasks.js';
-import { getLlmAdmissionStats } from '../llmPolicy.js';
+import { getLlmAdmissionStats, isLlmEnabled, llmWorkAllowed, LlmDisabledError, LLM_DISABLED_MESSAGE } from '../llmPolicy.js';
 import { completeChat, thinkingParamsForLevel } from './llm.js';
 import { reasoningEnabledFor } from './reasoningRouter.js';
 import { buildPippiPrompt } from './persona.js';
@@ -48,7 +48,7 @@ function note(status: string, detail: string, extra: { tokens?: number; unknown?
   });
 }
 function allowed(db: any) {
-  return !stopped && !controller?.signal.aborted && !tokenSaving(db) && pippiActivityConfig(db).enabled
+  return llmWorkAllowed(db) && !stopped && !controller?.signal.aborted && !tokenSaving(db) && pippiActivityConfig(db).enabled
     && db.settings.socialV2Enabled === true && !db.settings.globalPaused && isOsuSearchAvailable(db);
 }
 function ensureDay(db: any, key: string) {
@@ -95,7 +95,8 @@ export function recoverActivityReservations(db: any) {
 export function pippiActivityStatus(db: any, now = Date.now()) {
   const config = pippiActivityConfig(db), activity = readPippiActivity(db), key = activityDay(now), day = activity.days[key] || emptyDay();
   return { ...config, busy, day: key, tokens: day.tokens, knownTokens: day.tokens - day.unknownTokens,
-    blockedReason: tokenSaving(db) ? '节能模式暂停自主阅读' : !config.enabled ? '自主阅读已关闭' : db.settings.socialV2Enabled !== true ? '需要先开启 V2 自然接话与关系'
+    blockedReason: !llmWorkAllowed(db) ? LLM_DISABLED_MESSAGE
+      : tokenSaving(db) ? '节能模式暂停自主阅读' : !config.enabled ? '自主阅读已关闭' : db.settings.socialV2Enabled !== true ? '需要先开启 V2 自然接话与关系'
       : db.settings.globalPaused ? '机器人全局暂停中' : !isOsuSearchAvailable(db) ? '需要可用的 osu! API 凭据和官方搜索开关'
         : db.settings.llmProvider === 'codex-app-server' ? '当前模型通道不支持自主阅读的单次输出上限' : '',
     unknownTokens: day.unknownTokens, reservedTokens: reserved(day), wakes: day.wakes,
@@ -280,6 +281,7 @@ export async function runPippiActivityCycle(deps: Dependencies = {}, now = Date.
       const send = deps.send || sendFromHost;
       if (final.share === true && experienceId && send && calls < MAX_CALLS) await maybeShare(experienceId, invoke, send, now);
     } catch (error) {
+      if (error instanceof LlmDisabledError) return;
       const code = String(error?.message || '');
       const reason = code === 'ACTIVITY_DAILY_BUDGET' ? '剩余额度不足以保守预留下一次调用，本次结束'
         : code === 'ACTIVITY_CALL_LIMIT' ? '本次模型调用次数已达上限'

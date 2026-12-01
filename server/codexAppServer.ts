@@ -530,6 +530,8 @@ export function shutdownCodexAppServer() {
 }
 
 export async function completeCodexAppServerChat(db: any, options: JsonObject = {}, rpcClient: CodexAppServerClient = client) {
+  const signal = options.signal as AbortSignal | undefined;
+  signal?.throwIfAborted();
   const settings = db?.settings || {};
   const command = commandFromSettings(settings);
   const { model, effort } = codexInvocationConfig(settings, options);
@@ -544,20 +546,26 @@ export async function completeCodexAppServerChat(db: any, options: JsonObject = 
     return remaining;
   };
 
-  const threadResponse = await rpcClient.request('thread/start', {
-    model,
-    cwd: process.cwd(),
-    approvalPolicy: 'never',
-    sandbox: 'read-only',
-    baseInstructions: ADAPTER_BASE_INSTRUCTIONS,
-    developerInstructions: 'Return only the structured adapter response. Do not use internal Codex tools.',
-    ephemeral: true,
-    serviceName: 'wuxinbot-llm',
-    threadSource: 'wuxinbot',
-  }, Math.min(30_000, remainingMs()), command);
-  const threadId = cleanText(threadResponse?.thread?.id);
+  let threadId: string;
+  try {
+    const threadResponse = await rpcClient.request('thread/start', {
+      model,
+      cwd: process.cwd(),
+      approvalPolicy: 'never',
+      sandbox: 'read-only',
+      baseInstructions: ADAPTER_BASE_INSTRUCTIONS,
+      developerInstructions: 'Return only the structured adapter response. Do not use internal Codex tools.',
+      ephemeral: true,
+      serviceName: 'wuxinbot-llm',
+      threadSource: 'wuxinbot',
+    }, Math.min(30_000, remainingMs()), command);
+    threadId = cleanText(threadResponse?.thread?.id);
+    if (!threadId) throw new Error('Codex App Server 未返回 thread id');
+  } catch (error) {
+    rpcClient.endWuxinTurn({ timedOut: false });
+    throw error;
+  }
   const generation = rpcClient.getGeneration();
-  if (!threadId) throw new Error('Codex App Server 未返回 thread id');
 
   let expectedTurnId = '';
   const buffered: RpcEvent[] = [];
@@ -595,8 +603,14 @@ export async function completeCodexAppServerChat(db: any, options: JsonObject = 
     }
   };
   const unsubscribe = rpcClient.onEvent(inspectEvent);
+  const abortTurn = () => {
+    settled = true;
+    rejectTurn(signal?.reason);
+  };
   let timeout: NodeJS.Timeout | undefined;
   try {
+    signal?.addEventListener('abort', abortTurn, { once: true });
+    signal?.throwIfAborted();
     if (!rpcClient.isRunning() || generation !== rpcClient.getGeneration()) throw new Error('Codex thread 所属进程已退出');
     const turnResponse = await rpcClient.request('turn/start', {
       threadId,
@@ -610,12 +624,14 @@ export async function completeCodexAppServerChat(db: any, options: JsonObject = 
     if (generation !== rpcClient.getGeneration()) throw new Error('Codex thread 所属进程已更换');
     expectedTurnId = cleanText(turnResponse?.turn?.id);
     if (!expectedTurnId) throw new Error('Codex App Server 未返回 turn id');
+    signal?.throwIfAborted();
     for (const event of buffered.splice(0)) inspectEvent(event);
     const timedTurn = new Promise((_, reject) => {
       timeout = setTimeout(() => reject(new Error(`Codex App Server 调用超时 ${Math.round(timeoutMs / 1000)} 秒`)), Math.max(1, timeoutMs - (Date.now() - startedAt)));
       timeout.unref?.();
     });
     const turn: any = await Promise.race([turnDone, timedTurn]);
+    signal?.throwIfAborted();
     const agentItems = (turn?.items || []).filter((item: any) => item?.type === 'agentMessage');
     const finalText = cleanText(agentItems.at(-1)?.text) || finalAgentText;
     if (!finalText) throw new Error('Codex 返回了空回复');
@@ -663,6 +679,7 @@ export async function completeCodexAppServerChat(db: any, options: JsonObject = 
     throw error;
   } finally {
     if (timeout) clearTimeout(timeout);
+    signal?.removeEventListener('abort', abortTurn);
     unsubscribe();
     unsubscribeFailure();
     rpcClient.endWuxinTurn({ timedOut });

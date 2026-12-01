@@ -72,7 +72,8 @@ globalThis.fetch = async (input, init) => {
       : [];
     calls.images.push({ path: address.pathname, args: body instanceof FormData ? { model: body.get('model'), prompt: body.get('prompt'), n: body.get('n') } : JSON.parse(body),
       parts: imageParts, auth: new Headers(init.headers).get('authorization') });
-    if (delayedGeneration) await delayedGeneration;
+    if (typeof delayedGeneration === 'function') await delayedGeneration(init.signal);
+    else if (delayedGeneration) await delayedGeneration;
     return imageResponseStatus === 200
       ? json({ data: [{ b64_json: png.toString('base64') }], usage: { input_tokens: 11, output_tokens: 23 } })
       : json({ error: { message: upstreamErrorText } }, imageResponseStatus);
@@ -120,10 +121,10 @@ updateDb(db => {
   db.groups = [base(GROUP_ON, { pippiDrawEnabled: true }), base(GROUP_OFF)];
 });
 const setGroup = enabled => updateDb(db => { db.groups[0].pippiDrawEnabled = enabled; });
-const emit = (id, group, text, extra = []) => handleOneBotEvent({
+const emit = (id, group, text, extra = [], mentionBot = true) => handleOneBotEvent({
   post_type: 'message', message_type: 'group', self_id: QQ,
   message_id: id, group_id: group, user_id: REQUESTER, sender: { nickname: 'fixture-user', role: 'member' },
-  message: [{ type: 'at', data: { qq: String(QQ) } }, { type: 'text', data: { text } }, ...extra],
+  message: [...(mentionBot ? [{ type: 'at', data: { qq: String(QQ) } }] : []), { type: 'text', data: { text } }, ...extra],
 });
 const img = url => ({ type: 'image', data: { url } });
 const quoted = id => ({ type: 'reply', data: { id: String(id) } });
@@ -357,6 +358,33 @@ test('closing the switch after queue acknowledgement suppresses output on an alr
     assert.equal((await waitForBackgroundTasks(4000)).drained, true);
     assert.equal(calls.qq.length, 1);
   } finally { setGroup(true); }
+});
+
+test('global LLM switch cancels running drawing, silences chat and preserves local shortcut commands', { timeout: 7000 }, async () => {
+  reset({ prompt: fixturePrompt });
+  const { promise: canceled, resolve: imageAborted } = Promise.withResolvers();
+  delayedGeneration = signal => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => { imageAborted(); reject(signal.reason); }, { once: true });
+  });
+  try {
+    await emit(1061, GROUP_ON, '排一张');
+    await waitFor(() => calls.images.length === 1);
+    updateDb(db => { db.settings.llmEnabled = false; });
+    await canceled;
+    await waitForBackgroundTasks(4000);
+    assert.equal(calls.qq.length, 1, 'only the acknowledgement sent before disabling can be delivered');
+    assert.equal(readDb().settings.globalPaused, false);
+    assert.equal(readDb().groups[0].pippiDrawEnabled, true);
+    const chatCount = calls.chat.length;
+    await emit(1062, GROUP_ON, '你还在吗？');
+    assert.equal(calls.chat.length, chatCount);
+    assert.equal(calls.qq.length, 1);
+    await emit(1063, GROUP_ON, '!ping', [], false);
+    assert.equal(calls.qq.length, 2);
+    assert.equal(calls.chat.length, chatCount);
+  } finally {
+    updateDb(db => { db.settings.llmEnabled = true; });
+  }
 });
 
 test('unsupported model response is never retried or silently downgraded', async () => {

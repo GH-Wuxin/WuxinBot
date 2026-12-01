@@ -78,10 +78,13 @@ const SEARCH_FEATURES = [
   { label: '随机图池', page: 'randomImages', kind: '功能', keys: '图池 表情 概率 群开关' },
 ];
 
-export function AppShell({ page, onNavigate, db, oneBot, onPauseToggle, children }) {
+export function AppShell({ page, onNavigate, db, oneBot, onPauseToggle, onLlmToggle, children }) {
   const [moreOpen, setMoreOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [llmSaving, setLlmSaving] = useState(false);
+  const [llmError, setLlmError] = useState('');
   const paused = Boolean(db?.settings?.globalPaused);
+  const llmEnabled = db?.settings?.llmEnabled !== false;
   const model = db?.settings?.effectiveModel || db?.settings?.model || '未设置';
   const online = oneBot?.accountOnline !== false && Boolean(oneBot?.connected || oneBot?.transportConnected);
   const isPrimary = PRIMARY.some((item) => item.id === page);
@@ -145,6 +148,18 @@ export function AppShell({ page, onNavigate, db, oneBot, onPauseToggle, children
     setQuery('');
   };
 
+  const toggleLlm = async () => {
+    setLlmSaving(true);
+    setLlmError('');
+    try {
+      await onLlmToggle();
+    } catch (error) {
+      setLlmError(error?.message || String(error));
+    } finally {
+      setLlmSaving(false);
+    }
+  };
+
   return <>
     <header className="topbar">
       <div className="brand">
@@ -190,7 +205,17 @@ export function AppShell({ page, onNavigate, db, oneBot, onPauseToggle, children
       </div>
       <div className="topbar-right">
         <span className="status-dot" title={online ? 'OneBot 在线' : 'OneBot 未连接'} style={{ background: online ? 'var(--mint)' : 'var(--amber)' }} />
-        <span className="status-text">{paused ? '已暂停 · ' : (online ? '已连接 · ' : '未连接 · ') + model}</span>
+        <span className="status-text" title={paused ? '已暂停' : model}>{paused ? '已暂停' : (online ? '已连接 · ' : '未连接 · ') + model}</span>
+        <button
+          type="button"
+          id="llmToggleBtn"
+          className={'btn ' + (llmEnabled ? 'btn-ghost' : 'btn-primary')}
+          aria-label="全局 LLM"
+          aria-pressed={llmEnabled}
+          title={llmEnabled ? '关闭聊天、生图和后台模型任务' : '开启聊天、生图和后台模型任务'}
+          disabled={llmSaving}
+          onClick={toggleLlm}
+        >{llmSaving ? '保存中…' : llmEnabled ? 'LLM 开启' : 'LLM 关闭'}</button>
         <button
           type="button"
           ref={pauseRef}
@@ -219,6 +244,9 @@ export function AppShell({ page, onNavigate, db, oneBot, onPauseToggle, children
         </div>)}
       </div>}
     </header>
-    <main id="view" className="view">{children}</main>
+    <main id="view" className="view">
+      {llmError && <div className="osu-inline-warning" role="alert">LLM 开关保存失败，{llmError}</div>}
+      {children}
+    </main>
   </>;
 }

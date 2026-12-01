@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { nowIso, readDb, updateDb } from '../store.js';
 import { recordDecisionError } from '../health.js';
 import { currentRequestTraceId, traceEvent } from '../requestTrace.js';
+import { LlmDisabledError, LLM_DISABLED_MESSAGE } from '../llmPolicy.js';
 import { sourceDetails } from '../messageProvenance.js';
 import { generatePippiNotice, sendOptionalNotice } from './notice.js';
 import { pickCodeSticker, withSticker } from './stickers/index.js';
@@ -28,6 +29,7 @@ export async function recordConversationFailure(input: ConversationFailureInput)
   reason: string;
 }> {
   const { event, sendMessage, decision, error, deliveryStarted, modelStageStarted } = input;
+  if (error instanceof LlmDisabledError) return { replied: false, error: '', reason: LLM_DISABLED_MESSAGE };
   const failureKind = classifyLlmFailure(error);
   traceEvent(deliveryStarted ? 'SEND' : 'ERROR', deliveryStarted ? 'qq_delivery_failed_or_unknown' : 'reply_generation_failed', { status: 'error', error: String(error) });
   // Once QQ delivery starts, timeout may mean accepted-but-unacknowledged.

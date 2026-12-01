@@ -97,6 +97,7 @@ export function App() {
 
   const saveSettings = async (patch) => {
     const data = await api('/api/settings', { method: 'POST', body: patch, timeoutMs: 15000 });
+    refreshAbort.current?.abort();
     rememberAdminPassword(patch.adminPassword);
     if (data.revision) stateRevision.current = data.revision;
     setState((current) => ({ ...current, db: data.db }));
@@ -115,6 +116,7 @@ export function App() {
     oneBot={state.oneBot}
     onStopAll={async () => { await api('/api/stop-all', { method: 'POST', timeoutMs: 10000 }); refresh(); }}
     onPauseToggle={() => saveSettings({ globalPaused: !db.settings.globalPaused })}
+    onLlmToggle={() => saveSettings({ llmEnabled: db.settings.llmEnabled === false })}
   >
     {loadError && <div className="osu-inline-warning" role="alert">连接刷新失败，正在显示上一次数据：{loadError}</div>}
     {tab === 'overview' && <DashboardPage db={db} oneBot={state.oneBot} saveSettings={saveSettings} refreshState={refresh} onNavigate={setTab} />}

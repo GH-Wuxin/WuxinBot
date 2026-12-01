@@ -11,7 +11,7 @@ import { assessSocialTurn, assessSocialParticipation, revalidateSocialReply, soc
 import { captureSocialReflection, queueSocialReflection } from './bot/social/reflection.js';
 import { generatePippiNotice, sendOptionalNotice } from './bot/notice.js';
 import { createReplyProgress, shouldUseReplyProgress, stagedReplySegments, completeWithReplyProgress } from './bot/replyProgress.js';
-import { withLlmTurnPolicy, assertLlmTurnActive } from './llmPolicy.js';
+import { withLlmTurnPolicy, assertLlmTurnActive, llmWorkAllowed, LlmDisabledError } from './llmPolicy.js';
 import { defaultPrompt, readDb, updateDb, nowIso } from './store.js';
 import { mergeLlmUsage } from './usage.js';
 import {
@@ -463,13 +463,15 @@ async function processIncomingInner(event, sendMessage = undefined) {
     }
 
     const memoryRecord = recordMemoryObservation(event, userPolicy);
-    if (memoryRecord.shouldUpdate) {
-      void runBackgroundTask('memory.profile', () => maybeUpdateMemoryProfile(event));
-    } else {
-      maybeSweepDueMemoryProfiles(event);
-    }
-    if (event.images?.length) {
-      void runBackgroundTask('memory.image-summary', () => maybeRecordImageMemorySummary(event, userPolicy));
+    if (llmWorkAllowed(db)) {
+      if (memoryRecord.shouldUpdate) {
+        void runBackgroundTask('memory.profile', () => maybeUpdateMemoryProfile(event));
+      } else {
+        maybeSweepDueMemoryProfiles(event);
+      }
+      if (event.images?.length) {
+        void runBackgroundTask('memory.image-summary', () => maybeRecordImageMemorySummary(event, userPolicy));
+      }
     }
 
     // Group profile auto-update: increment pending counter, trigger if threshold reached
@@ -480,12 +482,13 @@ async function processIncomingInner(event, sendMessage = undefined) {
 
       // Level-up phrase: generated and queued; delivered when pippi next
       // replies to this player (never popped as a standalone message).
-      if (xpResult.levelUp && db.settings.levelUpNotifyEnabled !== false) {
+      if (xpResult.levelUp && db.settings.levelUpNotifyEnabled !== false && llmWorkAllowed(db)) {
         const oldPp = levelToPp(xpResult.oldLevel);
         const newPp = levelToPp(xpResult.newLevel);
         void runBackgroundTask('level-up.phrase', async () => {
           try {
             const liveDb = readDb();
+            if (!llmWorkAllowed(liveDb)) return;
             // Real player pp (osu API has a 6h cache; skill snapshot as fallback).
             const binding = liveDb.osuBindings?.[String(event.userId)];
             const realPp = await resolveLevelUpRealPp(binding, async (id, mode) => {
@@ -596,7 +599,12 @@ async function processIncomingInner(event, sendMessage = undefined) {
 
 async function generateConversationReply(event, sendMessage, decision) {
   const replySources: SourceStep[] = [{module:'conversation',operation:decision.visualLimitation?'visual_limitation':'generate_reply'}];
-  sendMessage = sourceSender(sendMessage, () => replySources,
+  const send = sendMessage;
+  const conversationSend = send ? async (...args) => {
+    if (!llmWorkAllowed(readDb())) throw new LlmDisabledError();
+    return send(...args);
+  } : undefined;
+  sendMessage = sourceSender(conversationSend, () => replySources,
     {code:event.socialDirect?'direct_reply':event.socialEngagement==='continuation'?'conversation_followup':'ambient_participation',
       description:event.socialDirect?'回应当前发言者的明确请求。':'模型根据本会话交流决定接话。',
       audience:event.socialDirect?'requester':'conversation'},messageTrigger(event,true));
