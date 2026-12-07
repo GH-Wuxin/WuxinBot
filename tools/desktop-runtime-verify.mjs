@@ -4,10 +4,11 @@ import fs from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { setTimeout as pause } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import test from 'node:test';
 import { createPackage, extractFile } from '@electron/asar';
 import { activatePreparedFix, desktopFiles, patchDesktopArchive } from './apply-desktop-runtime-fix.mjs';
@@ -678,6 +679,31 @@ test('open ports with foreign or unidentified owners are conflicts, not running 
     await assert.rejects(manager.start('sandbox'), /被其他进程占用|被占用：|无法确认进程归属/);
     assert.equal(manager.launches.size, 0);
   }
+});
+
+test('closing a real Desktop window releases its stream without a main-process exception', async (t) => {
+  if (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+    return t.skip('Electron needs a display. Run under Xvfb on a headless Linux host.');
+  }
+  const { configDir } = await setup(t);
+  const page = path.join(configDir, 'index.html');
+  await fs.writeFile(page, '<!doctype html><title>Desktop close test</title>');
+  const { default: electron } = await import('electron');
+  const script = path.join(projectRoot, 'tools', 'fixtures', 'desktop-window-close.cjs');
+  const env = {
+    ...process.env,
+    WUXIN_PROJECT_ROOT: configDir,
+    WUXIN_DESKTOP_DATA_DIR: configDir,
+    WUXIN_DESKTOP_START_HIDDEN: '1',
+    WUXIN_DESKTOP_START_ALL: '0',
+    WUXIN_DEV_SERVER_URL: pathToFileURL(page).href,
+  };
+  delete env.ELECTRON_RUN_AS_NODE;
+  await promisify(execFile)(electron, [script, `--user-data-dir=${configDir}`], {
+    env, windowsHide: true, timeout: 20_000,
+  });
+  const events = await fs.readFile(path.join(configDir, 'close-events.log'), 'utf8');
+  assert.deepEqual(events.trim().split('\n'), ['stream closed', 'windows closed', 'quit']);
 });
 
 test('close settings preserve opted-out managed components', async (t) => {

@@ -159,22 +159,26 @@ function createWindow() {
       webSecurity: true,
     },
   });
-  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+  const contents = mainWindow.webContents;
+  contents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     log(`渲染器加载失败：code=${errorCode} description=${errorDescription} url=${validatedURL} mainFrame=${isMainFrame}`);
   });
-  mainWindow.webContents.on('did-finish-load', () => log(`渲染器完成加载：${mainWindow.webContents.getURL()}`));
-  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+  contents.on('did-finish-load', () => log(`渲染器完成加载：${contents.getURL()}`));
+  contents.on('render-process-gone', (_event, details) => {
     log(`渲染器进程结束：reason=${details.reason} exitCode=${details.exitCode}`);
-    closeSseStreamsForWebContents(mainWindow?.webContents);
+    closeSseStreamsForWebContents(contents);
   });
-  mainWindow.webContents.on('console-message', (_event, level, message, line, sourceId) => {
+  // By the window's 'closed' event Electron has destroyed its native handle.
+  // Stream cleanup only needs the original sender identity.
+  contents.once('destroyed', () => closeSseStreamsForWebContents(contents));
+  contents.on('console-message', (_event, level, message, line, sourceId) => {
     if (level >= 2) log(`渲染器控制台：${message} (${sourceId}:${line})`);
   });
   mainWindow.on('unresponsive', () => log('窗口无响应'));
   // External content never opens inside the app: http(s) targets go to the
   // system browser (this keeps the Codex OAuth flow working through the
   // Models page's fallback), everything else is denied (S01).
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+  contents.setWindowOpenHandler(({ url }) => {
     try {
       const target = new URL(url);
       if (target.protocol === 'http:' || target.protocol === 'https:') {
@@ -185,16 +189,15 @@ function createWindow() {
     log(`已阻止弹窗打开：${url}`);
     return { action: 'deny' };
   });
-  mainWindow.webContents.on('will-frame-navigate', (event, url, isMainFrame) => {
+  contents.on('will-frame-navigate', (event, url, isMainFrame) => {
     if (!(isMainFrame && isAllowedDesktopUrl(url, allowedOrigins))) {
       event.preventDefault();
       log(`已阻止导航到未授权页面：${url} mainFrame=${isMainFrame}`);
       return;
     }
-    closeSseStreamsForFrame(mainWindow.webContents, mainWindow.webContents.mainFrame);
+    closeSseStreamsForFrame(contents, contents.mainFrame);
   });
   mainWindow.on('closed', () => {
-    closeSseStreamsForWebContents(mainWindow?.webContents);
     mainWindow = null;
   });
   void loadConsole();
