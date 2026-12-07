@@ -141,7 +141,8 @@
       "mode": "random",
       "gate": "loose",
       "file": "pippi_shy_soft_smile.png",
-      "sha256": "1cab670a1e62060d12f796e1d0c17eb1381a3352d190d20b855f9ee5967054e5",
+      "artRevision": "2026-12-07",
+      "sha256": "f6c2b1ae2ce139b87f673f9c2b1531bee0393d6bf6d51b8899f49eba4a00e9e5",
       "size": "512x512"
     },
     {
@@ -156,7 +157,8 @@
       "mode": "random",
       "gate": "loose",
       "file": "pippi_embarrassed_scratching.png",
-      "sha256": "96b0185a27ba7d7a18b6916ffd2a80a52a11a5d7068c75130d8d2f1c4f0fcd5e",
+      "artRevision": "2026-12-07",
+      "sha256": "59fb6ccac375b3937953f8befd3bbb37fb603a047d54b5154212e0b4b537f108",
       "size": "512x512"
     },
     {
@@ -186,7 +188,8 @@
       "mode": "random",
       "gate": "loose",
       "file": "pippi_pout.png",
-      "sha256": "c6bf0eccaa02bc621168065d14475a4a4662fc63ecfc316e1539eca25b163b4d",
+      "artRevision": "2026-12-07",
+      "sha256": "2dcab2bd60bc402af4a791bf18c86efbf53aedc0997a6c9bb98f11ce74abf6fe",
       "size": "512x512"
     },
     {
@@ -201,7 +204,8 @@
       "mode": "random",
       "gate": "loose",
       "file": "pippi_tsundere.png",
-      "sha256": "f32160c4f63422362854073638d5588175696d673dddcf16de7003cdb6006d2b",
+      "artRevision": "2026-12-07",
+      "sha256": "9a6ef07192cb43fd75bede976f5a6a8047c5ec45f22e064f620d77ad7ceba03b",
       "size": "512x512"
     },
     {
@@ -216,7 +220,8 @@
       "mode": "random",
       "gate": "loose",
       "file": "pippi_shy.png",
-      "sha256": "a488ef29bd675e97de277a4ebe31bd377b3c2ee977b7935082759f2d4daaf313",
+      "artRevision": "2026-12-07",
+      "sha256": "9780b68b759397ad19752536f8181c30f7639f60ef6cc9959f4d772605041b13",
       "size": "512x512"
     },
     {
@@ -231,7 +236,8 @@
       "mode": "random",
       "gate": "loose",
       "file": "pippi_playful_smirk.png",
-      "sha256": "7df8315bae2495c83afc05da91aee21fa411bf0e99aa3c4cb963dd6554e40f85",
+      "artRevision": "2026-12-07",
+      "sha256": "b7183a8b788bcc6cedaf17e53c43db5530313c6f7e083ceaaa72fec8e3e22f97",
       "size": "512x512"
     },
     {
@@ -246,7 +252,8 @@
       "mode": "random",
       "gate": "loose",
       "file": "pippi_little_devil.png",
-      "sha256": "81892acc261af58ded9cb71136057b911fba5d182a833fcb224deae299822003",
+      "artRevision": "2026-12-07",
+      "sha256": "3ab2ecb44ea82659c60307d80e045f4d38d12329c44d94ce189d073542527ba5",
       "size": "512x512"
     },
     {
@@ -261,7 +268,8 @@
       "mode": "random",
       "gate": "loose",
       "file": "pippi_cover_giggle.png",
-      "sha256": "48aaafd57ba2c568fa43bdf41fb2daa14f64f48635aeda7bf083150dcb26a8c0",
+      "artRevision": "2026-12-07",
+      "sha256": "2c9e75243b2a9ea48ef3d6524de316895ec9023b29e1c0abd61f4cf251c3ea7a",
       "size": "512x512"
     },
     {
@@ -276,7 +284,8 @@
       "mode": "random",
       "gate": "loose",
       "file": "pippi_teary.png",
-      "sha256": "399c5289834de14f62a39f78a32f85f6cc8f98f4a37e53ef75e30176da178444",
+      "artRevision": "2026-12-07",
+      "sha256": "773be846b9ae2415977d4d9886a9f25788f24289991aea1ae47fe0a2e20e2bbf",
       "size": "512x512"
     },
     {
@@ -291,7 +300,8 @@
       "mode": "random",
       "gate": "loose",
       "file": "pippi_confused.png",
-      "sha256": "d75eea2ce35bb00e3187172d83f6adbc89875c913e062bafe114b8fc3431f246",
+      "artRevision": "2026-12-07",
+      "sha256": "b1c54fc270fd7ea8bc8f311847069ddbd2cf50f7256c0c1f61d4a53f8df0708b",
       "size": "512x512"
     },
     {
@@ -477,7 +487,8 @@
       "mode": "random",
       "gate": "loose",
       "file": "pippi_flee.png",
-      "sha256": "4a919a34c5335538d4f54efd7438a4dd614c129daff09591413afab7f0ebd44f",
+      "artRevision": "2026-12-07",
+      "sha256": "c534540e468d7d082dd4b65e50cb323da69856b69b7fb5bdc1ae593ab43abfe3",
       "size": "512x512"
     },
     {

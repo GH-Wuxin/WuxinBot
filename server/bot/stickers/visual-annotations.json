@@ -251,8 +251,8 @@
       "intensity": "medium"
     },
     "shy": {
-      "action": "双手局促地抬在身前",
-      "expression": "脸红、羞怯微笑",
+      "action": "一只手犹豫地抬起，另一只手握住领结",
+      "expression": "脸红、紧张，额角有汗滴",
       "cues": [
         "轻微扭捏",
         "半身"
@@ -269,7 +269,7 @@
       "intensity": "light"
     },
     "playful_smirk": {
-      "action": "一手叉腰，另一手托着下巴",
+      "action": "一手叉腰，另一手指尖轻点脸颊",
       "expression": "侧眼、调皮坏笑",
       "cues": [
         "轻微得意姿态"
@@ -286,7 +286,7 @@
       "intensity": "medium"
     },
     "little_devil": {
-      "action": "手指靠近嘴角，身体向前倾",
+      "action": "双手食指靠近脸颊",
       "expression": "露虎牙、俏皮坏笑",
       "cues": [
         "小爱心",

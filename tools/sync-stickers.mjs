@@ -35,8 +35,11 @@ if (!fs.existsSync(manifestPath)) { console.error('找不到清单: ' + manifest
 const src = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 
 fs.mkdirSync(ASSETS, { recursive: true });
-// 先清掉上一轮的图，避免残留（比如被弃用的那两张）
-for (const f of fs.readdirSync(ASSETS)) fs.rmSync(path.join(ASSETS, f), { force: true });
+// Later redraws live in the repository. An older source pack must not
+// silently replace them or reintroduce outdated checksums.
+const existingPath = path.join(DEST_DIR, 'manifest.json');
+const existing = fs.existsSync(existingPath) ? JSON.parse(fs.readFileSync(existingPath, 'utf8')).stickers : [];
+const revisions = new Map(existing.filter(s => s.artRevision).map(s => [s.id,s]));
 
 const out = [];
 const skipped = [];
@@ -44,10 +47,12 @@ let bytes = 0;
 for (const s of src.stickers) {
   if (s.state && s.state !== '入库') { skipped.push(s.id + ' (' + s.state + ')'); continue; }
   const from = path.join(PACK, s.image_path);
-  if (!fs.existsSync(from)) { skipped.push(s.id + ' (文件缺失)'); continue; }
+  const revision = revisions.get(s.id);
+  if (!revision && !fs.existsSync(from)) { skipped.push(s.id + ' (文件缺失)'); continue; }
   const file = 'pippi_' + s.id + '.png';
   const to = path.join(ASSETS, file);
-  fs.copyFileSync(from, to);
+  if (!revision) fs.copyFileSync(from, to);
+  else if (sha256(to) !== revision.sha256) throw new Error('重绘文件与清单不符：' + file);
   bytes += fs.statSync(to).size;
   out.push({
     id: s.id,
@@ -63,11 +68,13 @@ for (const s of src.stickers) {
     gate: s.gate || 'loose',
     ...(Array.isArray(s.topics) && s.topics.length ? { topics: s.topics } : {}),
     file,
+    ...(revision ? {artRevision: revision.artRevision} : {}),
     sha256: sha256(to),
     size: '512x512',
   });
 }
 
+for (const [id,entry] of revisions) if (!out.some(s => s.id === id)) out.push(entry);
 const manifest = {
   version: 1,
   generatedFrom: path.basename(PACK),
