@@ -1,4 +1,5 @@
 import { readDb, updateDb, nowIso } from '../store.js';
+import { traceEvent } from '../requestTrace.js';
 import { llmWorkAllowed } from '../llmPolicy.js';
 import { completePrivateProfileChat, isQqImageHost, mergeUsage } from './llm.js';
 import { tokenSaving } from './tokenSaving.js';
@@ -177,5 +178,6 @@ export async function processMemory(work: Work) {
         kind:'image-memory-summary',accountingExcluded:true,createdAt:stamp});
     }
   });
+  traceEvent('GATE','memory_update_committed',{status:'ok',changed,accepted:accepted.length});
   return {ok:true, changed, hasProfile, usage, accepted:accepted.length, reason:changed ? '画像已更新' : '已检查，本轮没有新增画像结论'};
 }

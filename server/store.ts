@@ -3,9 +3,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { activeModelName } from './modelConfig.js';
 import { isLlmEnabled, setLlmExecutionEnabled } from './llmPolicy.js';
+import { isolateObservations, notifyObservationPolicy } from './bot/observationPolicy.js';
+import { inSandbox } from './sandboxPolicy.js';
+import { workerData } from 'node:worker_threads';
 import { desktopMemory as publicMemory, revokeUnavailableProfiles } from './bot/memoryScope.js';
 import { buildOpenAIUsageStats, buildUsageStats, usageDayStart } from './usage.js';
-import { validSocialState } from './bot/social/state.js';
+import { validSocialState, alignSocialAccount, normalizeSocialState } from './bot/social/state.js';
 import { pruneBackupFiles, resolveBackupRetention } from './backupFiles.js';
 import { OWN_ARCHIVE_FILE, snapshotOwnArchive, recoverOwnArchive } from './messageArchiveStorage.js';
 
@@ -102,7 +105,7 @@ const SHARD_SPECS = [
   {
     name: 'profiles',
     file: 'db-profiles.json',
-    keys: new Set(['groupProfiles', 'relationshipProfiles', 'pendingPairCounts', 'profileAutoAttempts', 'profileLogs', 'profileV3', 'socialV2'])
+    keys: new Set(['groupProfiles', 'relationshipProfiles', 'pendingPairCounts', 'profileAutoAttempts', 'profileLogs', 'profileV3', 'socialV2', 'socialByAccount'])
   },
   { name: 'messages', file: 'db-messages.json', keys: new Set(['messages']) },
   { name: 'decisions', file: 'db-decisions.json', keys: new Set(['decisions']) },
@@ -453,6 +456,7 @@ function writeAllShards(db) {
   storageMemoryBucketsDataDir = getDataDir();
   cachedStore = { dataDir: getDataDir(), db: normalized, coreSignature: coreFileSignature() };
   setLlmExecutionEnabled(isLlmEnabled(normalized));
+  notifyObservationPolicy(normalized);
   invalidateStoreCaches();
   return normalized;
 }
@@ -492,6 +496,7 @@ function writeDirtyShards(db, dirtyKeys: Set<string>, dirtyMemoryBuckets: Set<st
   recordStoreWrite('dirty', startedAtMs, writtenShards);
   cachedStore = { dataDir: getDataDir(), db, coreSignature: coreFileSignature() };
   if (dirtyKeys.has('settings')) setLlmExecutionEnabled(isLlmEnabled(db));
+  if (['settings', 'groups', 'users'].some(key => dirtyKeys.has(key))) notifyObservationPolicy(db);
   invalidateStoreCaches();
 }
 
@@ -656,6 +661,7 @@ function hasSideData(): boolean {
 }
 
 export function ensureStore() {
+  if (inSandbox) return;
   fs.mkdirSync(getDataDir(), { recursive: true });
   const core = readCoreFile();
   if (core.kind === 'missing') {
@@ -754,6 +760,7 @@ const OPTIONAL_BACKUP_ARRAY_KEYS = [
 ];
 const OPTIONAL_BACKUP_OBJECT_KEYS = [
   'socialV2',
+  'socialByAccount',
   'botRegistry',
   'skillStore',
   'groupBotConfig',
@@ -929,11 +936,13 @@ function readDbUnlocked() {
   const db = readLogicalDbFromDisk();
   cachedStore = { dataDir, db, coreSignature: signature };
   setLlmExecutionEnabled(isLlmEnabled(db));
+  notifyObservationPolicy(db);
   invalidateStoreCaches();
   return db;
 }
 
 export function readDb() {
+  if (inSandbox) return workerData.db;
   ensureStore();
   return readDbUnlocked();
 }
@@ -944,6 +953,7 @@ export function currentStorageRevision() {
 }
 
 export function writeDb(db) {
+  if (inSandbox) throw new Error('沙盒禁止替换数据库');
   assertWriteTargetSafe();
   ensureStore();
   return withDbLock(() => {
@@ -1015,6 +1025,7 @@ function markMemoryBucketMutation(
 // XP, display names and routine group counters change frequently. Only
 // access changes can revoke queued profile work.
 const memoryAccessFields = new Set([
+  'llmEnabled', 'presenceEnabled', 'socialV2Enabled',
   'enabled', 'policy', 'mode', 'userId', 'groupId', 'selfQq', 'ownerQq',
   'memoryEnabled', 'globalPaused', 'externalBotQqs', 'botRegistry', 'qq',
 ]);
@@ -1072,6 +1083,12 @@ function trackedMutationProxy(
 }
 
 export function updateDb(mutator) {
+  if (inSandbox) {
+    const db = workerData.db;
+    const result = mutator(db);
+    notifyObservationPolicy(db);
+    return result ?? db;
+  }
   assertWriteTargetSafe();
   ensureStore();
   return withDbLock(() => {
@@ -1079,11 +1096,22 @@ export function updateDb(mutator) {
     const dirtyKeys = new Set<string>();
     const dirtyMemoryBuckets = new Set<string>();
     const access = { changed: false };
+    const previousAccount = db.settings.selfQq;
+    const oldMessages = db.messages, oldLength = oldMessages.length;
     const trackedDb = trackedMutationProxy(db, dirtyKeys, '', new WeakMap(), new WeakMap(), dirtyMemoryBuckets, '', access);
     let result;
     try {
       result = mutator(trackedDb);
-      if (access.changed) revokeUnavailableProfiles(trackedDb);
+      if (access.changed) {
+        if (previousAccount !== db.settings.selfQq) {
+          alignSocialAccount(trackedDb, new Set(oldMessages.slice(0,oldLength).map(row=>row.id)));
+          normalizeSocialState(trackedDb);
+          setLlmExecutionEnabled(false);
+          setLlmExecutionEnabled(isLlmEnabled(db));
+        }
+        revokeUnavailableProfiles(trackedDb);
+        isolateObservations(trackedDb);
+      }
       applyRetention(trackedDb);
       if (dirtyKeys.size > 0) {
         writeDirtyShards(db, dirtyKeys, dirtyMemoryBuckets);
@@ -1156,6 +1184,7 @@ export function publicDb(db = readDb(), options: { includeMemorySamples?: boolea
     usage: publicUsage,
     usageStats,
     stateStats: {
+      osuBindingCount: Object.keys(db.osuBindings || {}).length,
       totalMessages: (db.messages || []).length,
       todayMessages: (db.messages || []).filter((message) => {
         const time = new Date(message.createdAt || 0).getTime();

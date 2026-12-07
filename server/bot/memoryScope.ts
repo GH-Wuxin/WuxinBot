@@ -80,7 +80,7 @@ export function desktopMemory(owner: any, includeSamples = true, selected?: stri
 export function revokeUnavailableProfiles(db: any) {
   for (const owner of db.memories || []) {
     for (const profile of owner.profiles || []) {
-      const blocked = !permitsMemory(db, memoryEvent(profile), profile.userId, owner);
+      const blocked = db.settings.llmEnabled === false || !permitsMemory(db, memoryEvent(profile), profile.userId, owner);
       if (blocked === Boolean(profile.suspended)) continue;
       profile.suspended = blocked;
       if (blocked) {

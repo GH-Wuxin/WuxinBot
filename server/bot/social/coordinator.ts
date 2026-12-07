@@ -2,9 +2,16 @@ import type { SocialEvent } from './types.js';
 import { groupTurnParts } from '../contextSearch.js';
 import { AsyncResource } from 'node:async_hooks';
 
+function roomKey(event: SocialEvent) {
+  const scope=event.type==='private'?'private:'+event.userId:'group:'+event.groupId;
+  const account=event.accountId;
+  return account ? account+'/'+scope : scope;
+}
+
 interface Pending<T> {
   event: SocialEvent;
   priority: number;
+  ambient: boolean;
   queuedAt: number;
   run: (event: SocialEvent) => Promise<T>;
   resolve: (result: T | { replied: false; reason: string; merged?: boolean }) => void;
@@ -17,10 +24,19 @@ export class SocialCoordinator {
   private rooms = new Map<string, Room>();
   constructor(private debounceMs = 900, private ttlMs = 90_000, private limit = 30) {}
 
-  submit<T>(event: SocialEvent, priority: number, run: (merged: SocialEvent) => Promise<T>) {
-    const key = event.type === 'private' ? `private:${event.userId}` : `group:${event.groupId}`;
+  submit<T>(event: SocialEvent, priority: number, run: (merged: SocialEvent) => Promise<T>, ambient = false) {
+    const key = roomKey(event);
     let room = this.rooms.get(key);
     if (!room) { room = { running: false, queue: [] }; this.rooms.set(key, room); }
+    // Keep the most recent ambient trigger. All speakers remain attributed
+    // in the room timeline. Never merge another author's words into event.text.
+    if (ambient) {
+      room.queue = room.queue.filter(previous => {
+        if (!previous.ambient || previous.event.userId === event.userId) return true;
+        previous.resolve({ replied: false, reason: '同群新消息已到，随最新上下文一起判断', merged: true });
+        return false;
+      });
+    }
     if (room.queue.length >= this.limit) {
       if (priority === 0) return Promise.resolve({ replied: false as const, reason: '本群接话队列已满' });
       const victim = room.queue.findIndex((p) => p.priority === 0);
@@ -30,7 +46,7 @@ export class SocialCoordinator {
     const pending = new Promise<T | { replied: false; reason: string; merged?: boolean }>((resolve, reject) => {
       // Each queued request owns its abort signal, trace and LLM budget. The
       // worker may run under another request's context after an await.
-      room.queue.push({ event, priority, run: AsyncResource.bind(run), resolve, reject, queuedAt: Date.now() });
+      room.queue.push({ event, priority, ambient, run: AsyncResource.bind(run), resolve, reject, queuedAt: Date.now() });
     });
     if (!room.running) {
       if (room.timer) clearTimeout(room.timer);
@@ -77,7 +93,7 @@ export class SocialCoordinator {
 
   /** Consume only the waiting speaker's adjacent additions, with the same completion/identity owner. */
   takeContinuation(event: SocialEvent) {
-    const key = event.type === 'private' ? `private:${event.userId}` : `group:${event.groupId}`;
+    const key = roomKey(event);
     const room = this.rooms.get(key);
     if (room?.event !== event || !room.batch || room.batch[0].priority) return;
     while (room.queue[0]?.priority === 0 && room.queue[0].event.userId === event.userId && room.batch.length < 8
@@ -90,7 +106,12 @@ export class SocialCoordinator {
   }
 
   hasPriorityRequest(event: SocialEvent) {
-    return Boolean(this.rooms.get(`group:${event.groupId}`)?.queue.some((p) => p.priority > 0));
+    return Boolean(this.rooms.get(roomKey(event))?.queue.some((p) => p.priority > 0));
+  }
+
+  separatelyAddressed(event: SocialEvent, messageId: string) {
+    return this.rooms.get(roomKey(event))?.queue.some(p=>p.priority>0 && p.event.messageId===messageId
+      && p.event.userId!==event.userId && p.event.replyToCurrentMessage===true);
   }
   get size() { return this.rooms.size; }
 }

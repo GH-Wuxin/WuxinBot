@@ -290,6 +290,7 @@ export async function runToolLoop(
         ok: Boolean(result?.ok),
         error: result?.error || '',
         contentLength: String(result?.content || '').length,
+        resultPreview: String(result?.content || '').slice(0, 1600),
         imageCount: result?.images?.length || 0,
       });
       return result;
@@ -382,6 +383,8 @@ export async function runToolLoop(
     try {
       const parsed = JSON.parse(String(args));
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        // Delivery timing does not identify a different card.
+        if (String(osuCapabilityForToolCall(toolCall) || '').endsWith('_image')) delete parsed.delivery;
         args = Object.fromEntries(Object.entries(parsed).sort(([left], [right]) => left.localeCompare(right)));
       } else {
         args = parsed;
@@ -1010,7 +1013,9 @@ export async function runToolLoop(
       const prefetched = prefetchedResults.get(tc.id);
       const result = prefetched
         ? await prefetched
-        : await executeExposedTool(tc, { db, userId, groupId, sendMessage, event, selfQq });
+        : await executeExposedTool(tc, { db, userId, groupId, sendMessage, event, selfQq,
+            canEndWithCard: toolCalls.length === 1 && !collectedImages.length && !collectedDirectContent.length && !lastToolFailed,
+          });
       collectDeliverOnlyImages(result);
       // Accounting is tied to the executor boundary, not to whether its
       // returned content is safe enough to expose to the LLM. Reaching this

@@ -2,6 +2,7 @@
 // this module follows transport links and offers recent conversation evidence.
 import type { BotEvent, Db, MessageRecord } from '../types.js';
 import { messageAccount, messageContextText, messageInConversation } from '../messageFacts.js';
+import { blockedMember } from './observationPolicy.js';
 
 export interface GroupContextSearchStats {
   expanded: boolean;
@@ -52,7 +53,8 @@ export function conversationBeforeTurn(db: Db, event: BotEvent): MessageRecord[]
   const boundary = targetId ? rows.findIndex(row => row.role === 'user' && rowId(row) === targetId) : -1;
   const currentIds = new Set(groupTurnParts(event).map(part => String(part.messageId)));
   return (boundary < 0 ? rows : rows.slice(0, boundary)).filter(row =>
-    row.inContext !== false && !['confirmed_failure', 'pending'].includes(String(row.deliveryOutcome || ''))
+    row.inContext !== false && !blockedMember(db,String(event.groupId),row.role==='assistant'?row.replyToUserId:row.userId)
+    && !['confirmed_failure', 'pending'].includes(String(row.deliveryOutcome || ''))
     && !currentIds.has(rowId(row))
     && (boundary >= 0 || !event.receivedAtMs || !(Date.parse(row.createdAt) > event.receivedAtMs)));
 }

@@ -1,336 +1,230 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Activity, BookOpen, Eye, Heart, MessageCircle, RefreshCw, Users } from 'lucide-react';
+import React, { useState } from 'react';
+import { Activity, ArrowUpRight, BookOpen, Compass, Eye, Heart, History, RefreshCw, Search, Settings, Sparkles } from 'lucide-react';
 import { api } from '../../lib/api.js';
-import { Button, Card, Select } from '../../components/ui/index.jsx';
-import './pippi.css';
+import portrait from '../../../server/bot/self/assets/pippi-reference.png';
+import { Button, Panel, Tabs, Tag, Empty, ErrorNote, Detail, Pager, Room, RuntimeBadges, useResource, time, count, ms, origins, outcome, modes, stages, actions } from '../Agent/shared.jsx';
 
-const actions = { pass: '略过', wait: '等一句', react: '轻回应', reply: '回答' };
-const stages = { assessment: '语义判断', wait: '等待后续', revalidation: '发送前复核', guard: '参与限制', failure: '调用失败', delivery: '发送结果' };
-const modes = { natural: '自然群友', light: '轻度参与', mention: '仅提及', silent: '静默', osu: '仅 osu! 指令', private: 'Owner 私聊' };
-const date = (value) => value ? new Date(value).toLocaleString('zh-CN') : '尚无记录';
-const number = (value) => Number(value || 0).toLocaleString('zh-CN');
-const score = (person) => person?.affinity?.kind === 'owner' ? '特殊' : Number(person?.affinity?.score ?? 50).toFixed(1);
-
-function Empty({ children }) { return <p className="pippi-empty">{children}</p>; }
-function Chip({ children }) { return <span className="pippi-chip">{children}</span>; }
-function Stat({ label, value }) { return <div className="pippi-stat"><span>{label}</span><strong>{value}</strong></div>; }
-
-export function PippiPage({ db, onNavigate }) {
-  const groups = db?.groups || [];
-  const [groupId, setGroupId] = useState(String(groups[0]?.groupId || ''));
-  const [userId, setUserId] = useState('');
-  const [tab, setTab] = useState('overview');
-  const [data, setData] = useState(null);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const requestRef = useRef(null);
-
-  const load = useCallback(async () => {
-    requestRef.current?.abort();
-    const controller = new AbortController();
-    requestRef.current = controller;
-    setBusy(true);
-    try {
-      const query = new URLSearchParams();
-      if (groupId) query.set('groupId', groupId);
-      if (userId) query.set('userId', userId);
-      const result = await api(`/api/pippi/overview?${query.toString()}`, { signal: controller.signal, timeoutMs: 15000 });
-      if (!controller.signal.aborted) {
-        setData(result);
-        setError('');
-        if (!groupId && result.selected?.groupId) setGroupId(result.selected.groupId);
-      }
-    } catch (cause) {
-      if (!controller.signal.aborted) setError(cause.message);
-    } finally {
-      if (!controller.signal.aborted) setBusy(false);
-    }
-  }, [groupId, userId]);
-
-  useEffect(() => { void load(); return () => requestRef.current?.abort(); }, [load]);
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'hidden') void load();
-    }, 15000);
-    return () => window.clearInterval(timer);
-  }, [load]);
-
-  const options = (data?.groups || groups).map((group) => ({
-    value: String(group.groupId),
-    label: group.name || group.groupId,
-  }));
-  const self = data?.self;
-  const selected = data?.selected;
-  const presence = selected?.presence;
-  const ranking = selected?.ranking?.entries || [];
-  const experiences = selected?.experiences || [];
-  const decisions = selected?.decisions || [];
-  const overviewDecisions = decisions.filter((decision) => decision.stage !== 'guard').slice(0, 5);
-  const transitions = selected?.transitions || [];
-  const directives = selected?.directives || [];
-  const person = selected?.person;
-  const peopleNames = { ...(selected?.names || {}), ...Object.fromEntries((selected?.people || []).map((entry) => [entry.userId, entry.nickname])) };
-
-  const chooseGroup = (value) => {
-    setGroupId(value);
-    setUserId('');
-    setData(null);
-  };
-  const choosePerson = (value) => {
-    setUserId(value);
-    setTab('relationships');
-  };
-
-  return <div className="pippi-page">
-    <header className="pippi-heading">
-      <div>
-        <span className="pippi-eyebrow">PIPPI · PERSONA</span>
-        <h1>Pippi</h1>
-        <p>她是谁、看到了什么、和谁怎么样。</p>
-      </div>
-      <div className="pippi-heading-actions">
-        <Select label="群聊" value={groupId} options={options} onChange={(event) => chooseGroup(event.target.value)} />
-        <Button icon={RefreshCw} onClick={load} disabled={busy}>刷新</Button>
-      </div>
-    </header>
-
-    {error && <div className="pippi-error" role="alert">{error}</div>}
-
-    {!data && <Card className="pippi-card"><p className="pippi-note">正在读取 Pippi 的状态…</p></Card>}
-
-    {data && <>
-    <Card className="pippi-now">
-      <div className="pippi-now-main">
-        <div className="pippi-mood">
-          <span>全局心情</span>
-          <strong>{self?.mood?.label || '平静'}</strong>
-          <p>{self?.mood?.reason || '还没有新的心情记录。'}</p>
-          <small>{date(self?.mood?.updatedAt)}</small>
-        </div>
-        <div className="pippi-stats">
-          <Stat label="精力" value={`${self?.energy ?? 0}/100`} />
-          <Stat label="兴趣" value={`${self?.interest ?? 0}/100`} />
-          <Stat label="在意" value={self?.focus?.length || 0} />
-        </div>
-      </div>
-      <div className="pippi-identity-row">
-        {data?.identity?.model ? <Chip>{data.identity.model}</Chip> : null}
-        <Chip>{data?.identity?.presenceEnabled ? '常驻感知开启' : '常驻感知关闭'}</Chip>
-        {data?.identity?.selfQq ? <Chip>QQ {data.identity.selfQq}</Chip> : null}
-      </div>
-      <div className="pippi-focus-row">
-        {(self?.focus || []).slice(-4).map((item, index) => <Chip key={index}>{item}</Chip>)}
-        {!self?.focus?.length && <span className="pippi-note">暂时没有特别在意的事。</span>}
-      </div>
-    </Card>
-
-    <nav className="pippi-tabs" aria-label="Pippi 页面">
-      {[['overview', '总览'], ['relationships', '关系'], ['experiences', '经历'], ['perception', '感知'], ['decisions', '接话']].map(([key, label]) =>
-        <button type="button" key={key} className={'pippi-tab' + (tab === key ? ' is-active' : '')} onClick={() => setTab(key)}>{label}</button>)}
-    </nav>
-
-    {tab === 'overview' && <div className="pippi-grid">
-      <Card className="pippi-card pippi-span-2">
-        <h2><Eye size={18} /> 她看到了什么</h2>
-        {(selected?.context?.topics || []).length > 0 && <div className="pippi-topic-row">
-          {selected.context.topics.slice(0, 4).map((topic, index) => <Chip key={index}>{topic}</Chip>)}
-        </div>}
-        {(presence?.recent || []).slice(-4).reverse().map((item, index) => <div className="pippi-event" key={index}>
-          <p>{item.noticed}</p>
-          <small>{date(item.createdAt)} · 显著度 {Math.round(Number(item.salience || 0) * 100)}%</small>
-        </div>)}
-        {!presence?.recent?.length && <Empty>还没有足够的群消息观察。</Empty>}
-        {presence?.openThreads?.length > 0 && <div className="pippi-subblock">
-          <h3>未完成话题</h3>
-          {presence.openThreads.slice(-3).map((thread) => <p key={thread.id}>· {thread.topic}{thread.note ? `（${thread.note}）` : ''}</p>)}
-        </div>}
-      </Card>
-
-      <Card className="pippi-card">
-        <h2><Heart size={18} /> 关系速览</h2>
-        {ranking.slice(0, 5).map((entry, index) => <button type="button" className="pippi-list-row" key={entry.userId} onClick={() => choosePerson(entry.userId)}>
-          <b>{index + 1}</b><span>{entry.nickname}<small>{entry.userId}</small></span><strong>{Number(entry.score).toFixed(1)}</strong>
-        </button>)}
-        {!ranking.length && <Empty>还没有关系记录。</Empty>}
-      </Card>
-
-      <Card className="pippi-card">
-        <h2><BookOpen size={18} /> 最近经历</h2>
-        {experiences.slice(0, 3).map((experience) => <div className="pippi-event" key={experience.id}>
-          <p>{experience.fact}</p>
-          {experience.impression && <small>她的看法：{experience.impression}</small>}
-          <small>{date(experience.createdAt)} · {experience.scope}</small>
-        </div>)}
-        {!experiences.length && <Empty>还没有值得留下的经历。</Empty>}
-      </Card>
-
-      <Card className="pippi-card pippi-span-2">
-        <h2><MessageCircle size={18} /> 最近接话</h2>
-        {(overviewDecisions.length ? overviewDecisions : decisions.slice(0, 3)).map((decision) => <div className="pippi-event" key={decision.id}>
-          <div className="pippi-event-head">
-            <span className={`pippi-action pippi-action-${decision.action}`}>{actions[decision.action] || decision.action}</span>
-            <small>{date(decision.createdAt)}</small>
-          </div>
-          <p>{decision.reason}</p>
-          <small>{stages[decision.stage] || decision.stage}{decision.engagement ? ` · ${decision.engagement}` : ''}</small>
-        </div>)}
-        {!decisions.length && <Empty>还没有接话判断。</Empty>}
-      </Card>
-    </div>}
-
-    {tab === 'relationships' && <div className="pippi-columns">
-      <Card className="pippi-card pippi-list-card">
-        <h2><Users size={18} /> 好感排名</h2>
-        <p className="pippi-note">{selected?.ranking?.total ?? 0} 位普通成员 · 同分并列 · 好感为全局数值</p>
-        <div className="pippi-list-scroll">
-          {ranking.map((entry) => <button type="button" className={'pippi-list-row' + (person?.userId === entry.userId ? ' is-selected' : '')}
-            key={entry.userId} onClick={() => setUserId(entry.userId)}>
-            <b>{entry.rank}</b><span>{entry.nickname}<small>{entry.userId}</small></span><strong>{Number(entry.score).toFixed(1)}</strong>
-          </button>)}
-          {!ranking.length && <Empty>这个群还没有关系记录。</Empty>}
-        </div>
-      </Card>
-
-      <Card className="pippi-card">
-        {person ? <>
-          <div className="pippi-detail-head">
-            <div><h2>{person.nickname}</h2><small>{person.userId}</small></div>
-            <strong>{score(person)}</strong>
-          </div>
-          <p className="pippi-note">熟悉程度 {Number(person.familiarity || 0).toFixed(1)} · 好感 {score(person)} · 本群已有 {selected?.ranking?.total || 0} 位成员记录</p>
-          <div className="pippi-mood-box">
-            <span>最近情绪</span>
-            <strong>{person.view?.mood?.label || '尚未判断'}</strong>
-            <p>{person.view?.mood?.reason || '此会话暂无情绪依据。'}</p>
-            <small>{date(person.view?.mood?.updatedAt)}</small>
-          </div>
-          <p>{person.view?.summary || '此会话暂无关系摘要。'}</p>
-          {person.view?.lastReason && <p className="pippi-note">最近判断：{person.view.lastReason} · {date(person.view.lastEvaluatedAt)}</p>}
-          <dl className="pippi-dl">
-            <dt>已接受称呼</dt><dd>{person.view?.preferredNames?.join('、') || '按正常昵称称呼'}</dd>
-            <dt>表达偏好</dt><dd>{person.view?.style || '随当前语境自然表达'}</dd>
-          </dl>
-        </> : <Empty>从左侧选择一位成员，查看 Pippi 对这个人的关系状态。</Empty>}
-      </Card>
-    </div>}
-
-    {tab === 'experiences' && <div className="pippi-grid">
-      <Card className="pippi-card">
-        <h2><Activity size={18} /> 最近的内心</h2>
-        <div className="pippi-mood-box">
-          <span>交流后的心情</span>
-          <strong>{self?.socialMood?.label || '还没有记录'}</strong>
-          <p>{self?.socialMood?.reason || '还没有新的交流心情。'}</p>
-        </div>
-        <h3>最近关注</h3>
-        {(self?.socialFocus || []).map((focus) => <p className="pippi-note" key={focus.id}>· {focus.text}<small> · {focus.scope}</small></p>)}
-        {!self?.socialFocus?.length && <Empty>没有未完的关注。</Empty>}
-      </Card>
-
-      <Card className="pippi-card">
-        <h2><BookOpen size={18} /> 自主活动</h2>
-        <p>{self?.activity?.blockedReason || (self?.activity?.busy ? '正在阅读或整理' : '等待合适的活动机会')}</p>
-        <p className="pippi-note">今日已用 {number(self?.activity?.tokens)} / {number(self?.activity?.dailyTokens)} Token · 唤醒 {self?.activity?.wakes || 0}/{self?.activity?.maxWakes || 0}</p>
-        <p className="pippi-note">{self?.activity?.lastOutcome || '尚无自主活动'}</p>
-      </Card>
-
-      <Card className="pippi-card pippi-span-2">
-        <h2><BookOpen size={18} /> 最近的经历 <small>共 {selected?.experienceTotal || 0} 条</small></h2>
-        {experiences.map((experience) => <article className="pippi-experience" key={experience.id}>
-          <p>{experience.fact}</p>
-          {experience.impression && <p className="pippi-note">她的看法：{experience.impression}</p>}
-          <small>{date(experience.createdAt)} · {experience.scope}{experience.corrected ? ' · 已校正' : ''}</small>
-        </article>)}
-        {!experiences.length && <Empty>还没有值得留下的经历。</Empty>}
-      </Card>
-    </div>}
-
-    {tab === 'perception' && <div className="pippi-grid">
-      <Card className="pippi-card pippi-span-2">
-        <h2><Eye size={18} /> 群聊感知</h2>
-        <div className="pippi-stats">
-          <Stat label="观察" value={presence?.observations || 0} />
-          <Stat label="人物" value={presence?.people || 0} />
-          <Stat label="未完成话题" value={presence?.threads || 0} />
-          <Stat label="群梗" value={presence?.culture || 0} />
-        </div>
-      </Card>
-
-      <Card className="pippi-card">
-        <h2>最近观察</h2>
-        {(presence?.recent || []).slice(-5).reverse().map((item, index) => <div className="pippi-event" key={index}>
-          <p>{item.noticed}</p>
-          <small>{date(item.createdAt)} · {item.topic || '未分类'}</small>
-        </div>)}
-        {!presence?.recent?.length && <Empty>还没有观察记录。</Empty>}
-      </Card>
-
-      <Card className="pippi-card">
-        <h2>未完成话题</h2>
-        {(presence?.openThreads || []).map((thread) => <div className="pippi-event" key={thread.id}>
-          <p>{thread.topic}</p>
-          {thread.note && <small>{thread.note}</small>}
-        </div>)}
-        {!presence?.openThreads?.length && <Empty>没有未完成话题。</Empty>}
-      </Card>
-
-      <Card className="pippi-card">
-        <h2>群里的梗 / 习惯</h2>
-        {(presence?.cultureDetails || []).map((item) => <div className="pippi-event" key={item.phrase}>
-          <p>{item.phrase}</p>
-          {item.meaning && <small>{item.meaning}</small>}
-        </div>)}
-        {!presence?.cultureDetails?.length && <Empty>还没有形成群文化记录。</Empty>}
-      </Card>
-
-      <Card className="pippi-card">
-        <h2>人物印象</h2>
-        {(presence?.peopleDetails || []).map((entry) => <div className="pippi-event" key={entry.userId}>
-          <div className="pippi-event-head"><strong>{peopleNames[entry.userId] || entry.userId}</strong><small>温暖 {entry.warmth} · 熟悉 {entry.familiarity}</small></div>
-          <p>{entry.impression || '还没有形成印象。'}</p>
-        </div>)}
-        {!presence?.peopleDetails?.length && <Empty>还没有人物印象。</Empty>}
-      </Card>
-    </div>}
-
-    {tab === 'decisions' && <div className="pippi-grid">
-      <Card className="pippi-card pippi-span-2">
-        <h2><MessageCircle size={18} /> 接话记录</h2>
-        <p className="pippi-note">当前模式：{modes[selected?.participation?.mode] || selected?.participation?.mode || '读取中'}
-          {selected?.participation?.reason ? ` · ${selected.participation.reason}` : ''}</p>
-        {decisions.map((decision) => <div className="pippi-event" key={decision.id}>
-          <div className="pippi-event-head">
-            <span className={`pippi-action pippi-action-${decision.action}`}>{actions[decision.action] || decision.action}</span>
-            <small>{date(decision.createdAt)} · {peopleNames[decision.userId] || decision.userId}</small>
-          </div>
-          <p>{decision.reason}</p>
-          <small>{stages[decision.stage] || decision.stage} · {decision.durationMs} ms · {decision.totalTokens} tokens</small>
-        </div>)}
-        {!decisions.length && <Empty>本群暂无接话判断。</Empty>}
-        {onNavigate && <Button onClick={() => onNavigate('social')}>打开完整接话与好感页</Button>}
-      </Card>
-
-      <Card className="pippi-card">
-        <h2>关系变化</h2>
-        {transitions.slice(0, 8).map((transition) => <div className="pippi-event" key={transition.id}>
-          <div className="pippi-event-head">
-            <strong>{peopleNames[transition.userId] || transition.userId}</strong>
-            <small>{date(transition.createdAt)}</small>
-          </div>
-          <p>{transition.reason}</p>
-        </div>)}
-        {!transitions.length && <Empty>还没有保存的关系变化。</Empty>}
-      </Card>
-
-      <Card className="pippi-card">
-        <h2>Owner 长期指令</h2>
-        {directives.map((directive) => <div className="pippi-event" key={directive.id}>
-          <p><strong>{directive.key} · v{directive.version}</strong></p>
-          <small>{directive.text}</small>
-        </div>)}
-        {!directives.length && <Empty>本群没有长期指令。</Empty>}
-      </Card>
-    </div>}
-    </>}
+const sources={member:'成员主动设置',social:'本会话相处记录',default:'默认'};
+const kinds={experience:'经历',relationship:'关系变化',observation:'群聊观察',send:'发出的消息'};
+const score=p=>p.owner?'Owner':p.affinity?.score==null?'暂无好感记录':'好感 '+Number(p.affinity.score).toFixed(1);
+function LinkRun({id,go}){
+  return id?<Button icon={ArrowUpRight} onClick={()=>go('agent',{requestId:id})}>查看原消息</Button>:null;
+}
+function Turn({item,go,names}){
+  const latest=item.stages[0];
+  const confirmed=item.receipts.some(r=>r.outcome==='confirmed_success'&&!['notice','random_image'].includes(r.module));
+  const failed=item.receipts.some(r=>r.outcome==='confirmed_failure');
+  const label=confirmed?'已送达':failed?'发送失败':latest.stage==='guard'?'被拦下':latest.stage==='failure'?'判断失败':latest.action==='reply'?'决定回答':actions[latest.action]||latest.action;
+  return <div className="pc-entry">
+    <div className="pc-between"><strong>{names[item.userId]||item.userId}</strong><Tag tone={confirmed?'ok':failed||latest.stage==='failure'?'warn':''}>{label}</Tag></div>
+    {item.text&&<p>{item.text}</p>}<p className="pc-note">{latest.reason}</p>
+    <small>{time(item.createdAt)} · {stages[latest.stage]||latest.stage}</small>
+    <Detail label={'本轮经过 · '+item.stages.length+' 个阶段'}>
+      {item.stages.slice().reverse().map(s=><p key={s.id}><b>{stages[s.stage]||s.stage}</b> · {s.reason}
+        {(s.durationMs>0||s.totalTokens>0)&&<small>　{ms(s.durationMs)} · {count(s.totalTokens)} Token</small>}</p>)}
+      {item.receipts.map((r,i)=><p key={i}>{origins[r.module]||r.module} · {outcome[r.outcome]||'无独立回执'}</p>)}
+      <LinkRun id={item.requestId} go={go}/>
+    </Detail>
   </div>;
+}
+function Preferences({person,scope,mutate}){
+  const v=person.view;
+  const [names,setNames]=useState((v?.preferredNames||[]).join('\n')),[style,setStyle]=useState(v?.style||'');
+  if(!v)return null;
+  return <Detail label="校正本会话中学到的称呼与表达偏好">
+    <p className="pc-note">成员主动设置的称呼和风格优先。这里的改动只影响所选会话。</p>
+    <label>称呼，每行一个，最多三个<textarea value={names} onChange={e=>setNames(e.target.value)}/></label>
+    <label>相处方式<textarea value={style} onChange={e=>setStyle(e.target.value)}/></label>
+    <Button onClick={()=>mutate('/api/social/preferences','PATCH',{userId:person.userId,scope,preferredNames:names.split('\n').map(s=>s.trim()).filter(Boolean),style,revision:v.revision})}>保存校正</Button>
+  </Detail>
+}
+function Relationships({s,choose,go,mutate}){
+  const [q,set]=useState('');
+  const people=s.people.filter(p=>[p.nickname,p.userId].join(' ').toLowerCase().includes(q.toLowerCase()));
+  const p=s.person;
+  return <div className="pc-split">
+    <Panel title="本群成员" action={<small>{people.length} 人</small>}>
+      <input aria-label="查找成员" placeholder="昵称或 QQ" value={q} onChange={e=>set(e.target.value)}/>
+      <div className="pc-list">{people.map(item=><button type="button" key={item.userId} className="pc-item" aria-pressed={item.userId===p?.userId} onClick={()=>choose(item.userId)}>
+        <div className="pc-between"><strong>{item.nickname}</strong><Tag tone={item.owner?'accent':''}>{score(item)}</Tag></div><small>{item.userId}</small>
+      </button>)}</div>
+      {!people.length&&<Empty>没有找到成员。</Empty>}
+    </Panel>
+    {!p?<Panel title="相处记录"><Empty>选择一位成员，查看本群记忆和关系变化。好感与熟悉程度在同一机器人账号下共享。</Empty></Panel>:
+    <div className="pc-stack">
+      <Panel title={p.nickname} action={<Tag>{score(p)}</Tag>}>
+        <small>QQ {p.userId} · 熟悉程度 {p.familiarity==null?'暂无记录':Number(p.familiarity).toFixed(1)} · {time(p.view?.lastEvaluatedAt)}</small>
+        <h3>相处印象</h3><p>{p.view?.summary||p.impression||'还没有形成本群印象。'}</p>
+        {p.view?.summary&&p.impression&&<p className="pc-note">群聊观察 · {p.impression}</p>}
+        {p.view?.mood?.reason&&<p>{p.view.mood.label} · {p.view.mood.reason}</p>}
+        <h3>实际使用的偏好</h3>
+        <p>{p.preferences.names.join('、')||'自然称呼'} <Tag>{sources[p.preferences.nameSource]}</Tag></p>
+        <p>{p.preferences.style||'随语境交流'} <Tag>{sources[p.preferences.styleSource]}</Tag></p>
+        <Preferences key={p.userId+'-'+p.view?.revision} person={p} scope={s.scope} mutate={mutate}/>
+      </Panel>
+      <Panel title="本群长期记忆" action={p.memory&&<Button onClick={()=>go('memory',{userId:p.userId,profileId:p.memory.id})}>查看与校正</Button>}>
+        {p.memory?<>{['summary','traits','preferences','manualNotes'].map(k=>p.memory[k]&&<p key={k}>{String(p.memory[k])}</p>)}<small>{time(p.memory.updatedAt)}</small></>:<Empty>本群没有可用的长期画像。</Empty>}
+      </Panel>
+      <Panel title="共同经历">{p.experiences.map(e=><div className="pc-entry" key={e.id}>{e.fact}<p className="pc-note">{e.impression}</p><small>{time(e.createdAt)}</small></div>)}
+        {!p.experiences.length&&<Empty>还没有记录。</Empty>}</Panel>
+      <Panel title="关系变化">{p.transitions.map((t,i)=><div className="pc-entry" key={t.id}>
+        <small>{time(t.createdAt)} · {t.source}</small><p>{t.reason}</p>
+        <Detail label="变化前后" value={{before:t.before,after:t.after}}/>
+        {!i&&<Button onClick={()=>mutate('/api/social/revert','POST',{transitionId:t.id})}>撤销这次变化</Button>}
+      </div>)}{!p.transitions.length&&<Empty>暂无变化。</Empty>}</Panel>
+    </div>}
+  </div>
+}
+function Entry({e,s,go,mutate}){
+  const [editing,edit]=useState(false),[fact,setFact]=useState(e.title||''),[impression,setImpression]=useState(e.text||''),[forget,confirm]=useState(false);
+  const path='/api/social/self/experiences/'+encodeURIComponent(e.id);
+  const name=id=>s.names[id]||id;
+  return <article className="pc-entry">
+    <div className="pc-between"><div className="pc-row"><Tag tone={e.kind==='experience'?'accent':''}>{kinds[e.kind]}</Tag>
+      <small>{e.scope==='public'?'公开经历':'仅本群'}{e.userId?' · '+name(e.userId):''}{e.corrected?' · 已校正':''}</small></div><small>{time(e.createdAt)}</small></div>
+    <h3>{e.kind==='send'?(origins[e.title]||e.title)+' · '+(outcome[e.outcome]||'无独立回执'):e.title}</h3>
+    {e.text&&<p>{e.kind==='experience'?'她的看法 · ':''}{e.text}</p>}
+    {e.participants?.length>0&&<small>相关人物 · {e.participants.map(name).join('、')}</small>}
+    <LinkRun id={e.requestId} go={go}/>
+    {e.kind==='experience'&&<>
+      <Detail label={'来源 '+e.sources.length+' · 相关关系记录 '+e.related.length}>
+        {e.sources.map(source=><p key={source.id}>{time(source.at)} · {source.kind==='reading'?'阅读':'消息'} {source.url?<a href={source.url} target="_blank" rel="noreferrer">{source.title||source.url}</a>:source.title||source.id} <LinkRun id={source.requestId} go={go}/></p>)}
+        {e.related.map(t=><p key={t.id}>{name(t.userId)} · {t.reason}</p>)}
+        <small>关联依据为相同来源消息。校正经历后，请核对相关人物画像和关系记录。</small>
+      </Detail>
+      {editing?<><label>事实<textarea value={fact} onChange={v=>setFact(v.target.value)}/></label><label>她的看法<textarea value={impression} onChange={v=>setImpression(v.target.value)}/></label>
+        <div className="pc-row"><Button tone="primary" onClick={async()=>{if(await mutate(path,'PATCH',{revision:e.revision,fact,impression}))edit(false)}}>保存校正</Button><Button onClick={()=>edit(false)}>取消</Button></div></>:
+        <div className="pc-row"><Button onClick={()=>edit(true)}>校正</Button><Button onClick={()=>confirm(true)}>忘记</Button></div>}
+      {forget&&<div className="pc-error">忘记这段经历及相关关注？原消息和独立的画像仍保留。<Button onClick={()=>mutate(path,'DELETE',{revision:e.revision})}>确认忘记</Button><Button onClick={()=>confirm(false)}>取消</Button></div>}
+    </>}
+  </article>
+}
+
+function PippiRoom({db,groupId,select,initial,go}){
+  const [tab,change]=useState(initial.tab||'now'),[userId,person]=useState(initial.userId||'');
+  const [day,setDay]=useState('');
+  const [archiveIndex,openArchive]=useState(null);
+  const archive=useResource(tab==='room'&&archiveIndex!==null?'/api/pippi/observation-archive?index='+archiveIndex:'');
+  const [query,filter]=useState({q:'',kind:'',person:'',speaker:'',offset:0,turnOffset:0});
+  const [error,fail]=useState(''),[busy,lock]=useState(false);
+  const update=patch=>filter(old=>({...old,offset:0,turnOffset:0,...patch}));
+  const resource=useResource('/api/pippi/overview?'+new URLSearchParams({groupId,userId,...query}),15000,true);
+  const data=resource.data,s=data?.selected,self=data?.self,p=s?.presence,a=self?.activity;
+  async function mutate(url,method,body){
+    if(busy)return false;
+    lock(true);fail('');
+    try{await api(url,{method,body});resource.refresh();return true}
+    catch(err){fail(err.message);return false}
+    finally{lock(false)}
+  }
+  const settings=()=>go('social',{scope:s?.scope,userId});
+  const activity=a?.blockedReason||(a?.busy?'正在阅读或整理':'等待合适的活动机会');
+  return <div className="pc">
+    <div className="pc-heading"><div><h1>Pippi</h1><p>查看她最近的经历、在意的事和这个群里的来往。</p></div>
+      <div className="pc-row"><Room db={db} value={groupId} onChange={select}/><Button icon={RefreshCw} onClick={resource.refresh} aria-label="刷新"/></div>
+    </div>
+    <RuntimeBadges settings={db.settings}/>
+    <Tabs items={[[ 'now','此刻',Sparkles],['people','人际关系',Heart],['life','记忆与经历',History],['room','群聊感知',Eye],['turns','接话记录',Activity],['activity','自主活动',BookOpen]]} value={tab} onChange={change}/>
+    <ErrorNote error={error||resource.error} retry={resource.refresh}/>
+    {!data&&!resource.error&&<Empty>正在读取本群状态…</Empty>}
+    {data&&!s&&<Panel title="没有群聊"><Button onClick={()=>go('groups')}>管理群聊</Button></Panel>}
+    {s&&<>
+      {tab==='now'&&<>
+        <section className="pc-hero">
+          <img src={portrait} alt="Pippi"/>
+          <div>
+            <div className="pc-row"><Tag tone="accent">当前心情</Tag><small>{time(self.mood.updatedAt)}</small></div>
+            <h2>{self.mood.label}</h2>
+            <p>{self.mood.reason||'还没有可在本群展示的心情说明。'}</p>
+            {self.moodSources.slice(0,2).map(id=><LinkRun key={id} id={id} go={go}/>)}
+            <div className="pc-row"><Tag>{modes[s.participation.mode]||s.participation.mode}</Tag><Tag>{data.identity.presenceEnabled?'常驻感知已启用':'常驻感知关闭'}</Tag><Tag>{data.identity.socialV2Enabled?'社交判断已启用':'社交判断关闭'}</Tag></div>
+            <p className="pc-note">{s.participation.reason||'本群按当前模式参与交流'} · {activity}</p>
+          </div>
+        </section>
+        <div className="pc-grid">
+          <Panel title="最近在意" action={<small>本群与公开关注</small>}>
+            {self.focus.map(f=><div className="pc-entry" key={f.id}><p>{f.text}</p><small>{f.scope==='public'?'公开':'本群'} · {time(f.createdAt)}</small> <Button onClick={()=>mutate('/api/social/self/focus/'+f.id+'/end','POST',{revision:data.revision.self})}>结束关注</Button></div>)}
+            {self.localFocus.map((f,i)=><p key={i}>{f} <Tag>本群观察</Tag></p>)}
+            {!self.focus.length&&!self.localFocus.length&&<Empty>还没有正在关注的事。</Empty>}
+          </Panel>
+          <Panel title="最近经历" action={<Button onClick={()=>{update({kind:'experience',q:'',person:''});change('life')}}>查看全部 {s.experienceTotal}</Button>}>
+            {s.experiences.slice(0,3).map(e=><div className="pc-entry" key={e.id}>{e.fact}<br/><small>{time(e.createdAt)} · {e.scope==='public'?'公开':'本群'}</small></div>)}
+            {!s.experiences.length&&<Empty>还没有可见经历。</Empty>}
+          </Panel>
+          <Panel title="最近的判断" action={<Button onClick={()=>{update({speaker:''});change('turns')}}>查看全部</Button>}>
+            {s.latestTurns.slice(0,3).map(t=><Turn key={t.id} item={t} names={s.names} go={go}/>)}
+            {!s.latestTurns.length&&<Empty>本群还没有判断记录。</Empty>}
+          </Panel>
+          <Panel title="她发出的消息" action={<Button onClick={()=>go('agent',{groupId})}>打开 Agent</Button>}>
+            {s.latestActions.map(e=><div className="pc-entry" key={e.id}><small>{time(e.createdAt)} · {origins[e.title]||e.title} · {outcome[e.outcome]||'无独立回执'}</small><p className="pc-clip">{e.text||'图片或附件'}</p><LinkRun id={e.requestId} go={go}/></div>)}
+            {!s.latestActions.length&&<Empty>当前历史窗口没有发出记录。</Empty>}
+          </Panel>
+        </div>
+      </>}
+      {tab==='people'&&<Relationships s={s} choose={person} go={go} mutate={mutate}/>}
+      {tab==='life'&&<>
+        <div className="pc-bar">
+          <Search size={17}/><input className="pc-grow" aria-label="搜索经历" placeholder="搜索事实、看法、成员或消息内容" value={query.q} onChange={e=>update({q:e.target.value})}/>
+          <label>日期 <input type="date" value={day} onChange={e=>{
+            const v=e.target.value,start=new Date(v+'T00:00:00'),from=start.getTime();
+            setDay(v);update({from:v?from:'',until:v?start.setDate(start.getDate()+1):''});
+          }}/></label>
+          <select aria-label="记录类型" value={query.kind} onChange={e=>update({kind:e.target.value})}><option value="">全部类型</option>{Object.entries(kinds).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select>
+          <select aria-label="相关人物" value={query.person} onChange={e=>update({person:e.target.value})}><option value="">所有成员</option>{s.people.map(u=><option key={u.userId} value={u.userId}>{u.nickname}</option>)}</select>
+        </div>
+        <Panel title="时间线" action={<Tag>{s.timelineTotal} 条</Tag>}>
+          <p className="pc-note">按时间倒序。经历包含公开阅读和本群事件。消息、观察与关系变化受各自的历史保留范围限制。</p>
+          {s.timeline.map(e=><Entry key={e.kind+e.id+'-'+e.revision} e={e} s={s} go={go} mutate={mutate}/>)}
+          {!s.timeline.length&&<Empty>没有匹配记录。</Empty>}
+          <Pager offset={query.offset} total={s.timelineTotal} onChange={offset=>update({offset})}/>
+        </Panel>
+      </>}
+      {tab==='room'&&<>
+        <div className="pc-grid">
+          <Panel title="本群感知" action={<Tag>{p?.busy?'正在整理':p?.pending?'等待整理':'空闲'}</Tag>}>
+            <p>{data.identity.presenceEnabled?'已开启常驻感知':'已关闭常驻感知'} · {s.participation.reason||modes[s.participation.mode]}</p>
+            <small>更新于 {time(p?.updatedAt)} · 待处理 {p?.pending||0} 条</small>
+            {self.hasObservation&&<p>观察中的精力 {self.energy}/100 · 兴趣 {self.interest}/100</p>}
+            {data.archived>0&&<>
+              <p className="pc-note">本机隔离了 {data.archived} 份旧观察。可能混有其他群的内容，仅供你核对，不进入聊天。</p>
+              <Button onClick={()=>openArchive(archiveIndex===null?0:null)}>{archiveIndex===null?'查看隔离记录':'收起隔离记录'}</Button>
+              {archiveIndex!==null&&<><ErrorNote error={archive.error}/>{archive.data&&<>
+                <Detail label={'隔离时间 '+time(archive.data.record?.at)} value={archive.data.record?.value}/>
+                <Pager offset={archiveIndex} size={1} total={archive.data.total} onChange={openArchive}/>
+              </>}</>}
+            </>}
+            <Button onClick={()=>go('model')}>感知设置</Button>
+          </Panel>
+          <Panel title="还没聊完">{p?.openThreads.map((t,i)=><div className="pc-entry" key={t.id||i}><strong>{t.topic}</strong><p>{t.note}</p></div>)}{!p?.openThreads.length&&<Empty>没有未完话题。</Empty>}</Panel>
+          <Panel title="最近观察">{p?.recent.map((o,i)=><div className="pc-entry" key={i}>{o.noticed}<br/><small>{time(o.createdAt)} · {o.topic||'未分类'}</small></div>)}{!p?.recent.length&&<Empty>本群暂无观察。</Empty>}</Panel>
+          <Panel title="群里的梗与习惯">{p?.cultureDetails.map((c,i)=><div className="pc-entry" key={i}><strong>{c.phrase}</strong><p>{c.meaning}</p></div>)}{!p?.cultureDetails.length&&<Empty>暂无记录。</Empty>}</Panel>
+          <Panel title="最近遇见的人">{p?.peopleDetails.map(u=><button className="pc-item" key={u.userId} onClick={()=>{person(u.userId);change('people')}}><b>{s.names[u.userId]||u.userId}</b><span>{u.impression||'尚无印象'}</span></button>)}{!p?.peopleDetails.length&&<Empty>暂无记录。</Empty>}</Panel>
+          <Panel title="本群长期指令">{s.directives.map((d,i)=><div className="pc-entry" key={d.id||i}>{d.text}<br/><small>{time(d.updatedAt||d.createdAt)}</small></div>)}{!s.directives.length&&<Empty>暂无生效的指令。</Empty>}</Panel>
+        </div>
+      </>}
+      {tab==='turns'&&<Panel title="本群接话" action={<Button onClick={settings}>参与设置</Button>}>
+        <p>{s.participation.reason||modes[s.participation.mode]} · 每小时自然接话评估 {s.assessmentLimit||'不限'} · 发言冷却 {db.groups.find(g=>String(g.groupId)===groupId)?.cooldownSec??30} 秒</p>
+        <select aria-label="筛选接话成员" value={query.speaker} onChange={e=>update({speaker:e.target.value})}><option value="">所有成员</option>{s.people.map(u=><option key={u.userId} value={u.userId}>{u.nickname}</option>)}</select>
+        {s.turns.map(t=><Turn key={t.id} item={t} names={s.names} go={go}/>)}
+        {!s.turns.length&&<Empty>当前范围没有接话记录。</Empty>}
+        <Pager offset={query.turnOffset} total={s.turnTotal} onChange={turnOffset=>update({turnOffset})}/>
+      </Panel>}
+      {tab==='activity'&&<div className="pc-grid">
+        <Panel title="自主阅读" action={<Button icon={Settings} onClick={settings}>活动设置</Button>}>
+          <h3>{activity}</h3>
+          <p>今日使用 {count(a.tokens)} Token · {a.unlimitedTokens?'不设 Token 上限':'每日上限 '+count(a.dailyTokens)}</p>
+          <p>今日唤醒 {a.wakes} / {a.maxWakes} · 待阅读 {a.pending} 条</p>
+          <p>上次唤醒　{time(a.lastWakeAt)}</p><p>最早下次　{a.nextWakeAt?time(a.nextWakeAt):'未安排'}</p>
+          <small>{a.lastOutcome||'还没有完成自主活动。'}</small>
+        </Panel>
+        <Panel title="活动记录">{a.logs.map((l,i)=><div className="pc-entry" key={i}><small>{time(l.at)} · {l.status}</small><p>{l.detail}</p></div>)}{!a.logs.length&&<Empty>暂无活动。</Empty>}</Panel>
+      </div>}
+      <div className="pc-footer"><Button icon={Sparkles} onClick={()=>go('persona')}>编辑人设</Button><Button icon={Settings} onClick={settings}>接话与好感</Button><Button icon={Compass} onClick={()=>go('agent',{groupId})}>Agent 运行记录</Button></div>
+    </>}
+  </div>
+}
+
+export function PippiPage({db,initial={},onNavigate}){
+  const [groupId,select]=useState(initial.groupId||String(db.groups[0]?.groupId||''));
+  return <PippiRoom key={groupId} db={db} groupId={groupId} select={select} initial={initial} go={onNavigate}/>;
 }

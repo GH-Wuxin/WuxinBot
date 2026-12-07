@@ -207,8 +207,7 @@ export function normalizeAgentToolCall(toolCall: LlmToolCall): LlmToolCall {
     args = parsed;
     // A stale legacy selector must not redirect a card or comparison request
     // to a different command and bypass its required arguments.
-    if (['score_image', 'compare_skill', 'skill_compare_image'].includes(capability)
-      && Object.hasOwn(args, 'capability') && args.capability !== capability) return toolCall;
+    if (Object.hasOwn(args, 'capability') && args.capability !== capability) return toolCall;
   } catch {
     // Do not turn broken arguments into a valid default capability query.
     return toolCall;

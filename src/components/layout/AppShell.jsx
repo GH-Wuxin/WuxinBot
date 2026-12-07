@@ -5,10 +5,11 @@ import { Avatar, userAvatarUrl } from '../Avatar.jsx';
 // 结构与 class 名严格对齐原型 index.html 的 .topbar，不做重设计。
 const PRIMARY = [
   { id: 'overview', label: '总览' },
+  { id: 'pippi', label: 'Pippi' },
+  { id: 'agent', label: 'Agent' },
   { id: 'groups', label: '群聊' },
   { id: 'osu', label: 'osu!' },
   { id: 'logs', label: '日志' },
-  { id: 'runtime', label: '运行控制' },
 ];
 
 const MORE_GROUPS = [
@@ -16,7 +17,7 @@ const MORE_GROUPS = [
     title: '运行与群聊',
     items: [
       { id: 'randomImages', label: '随机发图' },
-      { id: 'agent', label: 'Agent' },
+      { id: 'runtime', label: '运行控制' },
     ],
   },
   {
@@ -26,7 +27,6 @@ const MORE_GROUPS = [
       { id: 'persona', label: '人设' },
       { id: 'memory', label: '记忆' },
       { id: 'relationships', label: '关系' },
-      { id: 'pippi', label: 'Pippi' },
       { id: 'social', label: '接话与好感' },
       { id: 'profileLogs', label: '画像日志' },
     ],
@@ -49,7 +49,7 @@ const SEARCH_FEATURES = [
   { label: '日志', page: 'logs', kind: '页面', keys: '请求 时间线 决策' },
   { label: '运行控制', page: 'runtime', kind: '页面', keys: '进程 服务 启动' },
   { label: '随机发图', page: 'randomImages', kind: '页面', keys: '表情 图池 概率' },
-  { label: 'Agent', page: 'agent', kind: '页面', keys: '工具 决策 沙盒' },
+  { label: 'Agent', page: 'agent', kind: '页面', keys: '工具 决策 沙盒 试聊 运行记录 追踪 能力' },
   { label: '成员', page: 'members', kind: '页面', keys: '群友 QQ 身份' },
   { label: '人设', page: 'persona', kind: '页面', keys: '人格 prompt 分层' },
   { label: '记忆', page: 'memory', kind: '页面', keys: '长期画像 近期动态' },

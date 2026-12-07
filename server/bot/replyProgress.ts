@@ -133,10 +133,15 @@ export type ReplyProgress = ReturnType<typeof createReplyProgress>;
 
 /** Simple requests use one completion; a semantic opening permits one continuation. */
 export async function completeWithReplyProgress(db: any, options: any, progress: ReplyProgress | undefined, invoke: Invoke): Promise<Completion> {
-  if (!progress) return invoke(db, options);
+  // DeepSeek's constrained JSON decoder can finish successfully with only
+  // whitespace, including on the retry. Keep the identical envelope prompt,
+  // parser and participation checks. Other providers retain their wire format.
+  const complete = (request: any) => invoke(db, db.settings.llmProvider === 'deepseek'
+    && request.responseFormat?.type === 'json_object' ? {...request, responseFormat: undefined} : request);
+  if (!progress) return complete(options);
   const firstOptions = { ...options, responseFormat: STICKER_REPLY_RESPONSE_FORMAT,
     messages: withStickerReplyInstruction(options.messages, progress.instruction()) };
-  const first = await invoke(db, firstOptions);
+  const first = await complete(firstOptions);
   const parsed = parseStickerReply(first.text);
   if (parsed.responsePhase !== 'acknowledge') return first;
   if (progress.hasStarted()) throw new Error('模型重复了开场阶段，没有完成正文');
@@ -146,7 +151,7 @@ export async function completeWithReplyProgress(db: any, options: any, progress:
   if (!progress.begin(parsed.reply)) return first;
   if (first.raw?.choices?.[0]?.message?.tool_calls?.length || !progress.canContinue()) return first;
 
-  const second = await invoke(db, {
+  const second = await complete({
     ...options, timeoutMs: 90_000, responseFormat: STICKER_REPLY_RESPONSE_FORMAT,
     messages: withStickerReplyInstruction([
       ...options.messages, { role: 'assistant', content: first.text },

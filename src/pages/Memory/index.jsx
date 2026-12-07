@@ -7,15 +7,15 @@ import { Avatar, userAvatarUrl } from '../../components/Avatar.jsx';
 const sampleTypeLabels = { text: '文字', card: '分享卡片', media: '媒体', 'image-summary': '图片摘要', command: '指令', 'bot-output': '机器长文' };
 const levelPpLabel = (experience) => `${Math.floor(Number(experience?.xp || 0) / 100) * 100}pp`;
 
-export function MemoryPage({ db, saveSettings, refreshState }) {
+export function MemoryPage({ db, initial = {}, saveSettings, refreshState }) {
   const [memSearch, setMemSearch] = useState('');
   const memories = [...(db.memories || [])].filter((memory) => {
     if (!memSearch.trim()) return true;
     const query = memSearch.trim().toLowerCase();
     return [memory.nickname, memory.userId, memory.summary, memory.traits, memory.manualNotes].some((value) => String(value || '').toLowerCase().includes(query));
   }).sort((left, right) => Number(right.importanceLevel || 0) - Number(left.importanceLevel || 0) || Number(right.messageCount || 0) - Number(left.messageCount || 0));
-  const [selectedId, setSelectedId] = useState(memories[0]?.userId || '');
-  const [profileId, setProfileId] = useState('');
+  const [selectedId, setSelectedId] = useState(initial.userId || memories[0]?.userId || '');
+  const [profileId, setProfileId] = useState(initial.profileId || '');
   const query = profileId ? `?profileId=${encodeURIComponent(profileId)}` : '';
   const selected = memories.find((memory) => String(memory.userId) === String(selectedId)) || memories[0];
   const [memoryDetail, setMemoryDetail] = useState(null);

@@ -111,6 +111,8 @@ import {
   limitMessagesByCharBudget,
 } from './bot/gate.js';
 import { handleOwnerCommand } from './bot/ownerCommands.js';
+import { inSandbox, sandboxQueryAllowed } from './sandboxPolicy.js';
+import { osuCapabilityForToolCall } from './bots/agentToolContracts.js';
 import { matchQuickCommand, handleQuickCommand } from './bot/quickRouter.js';
 import { cqImageFor, pickCodeSticker, pickSticker, withSticker } from './bot/stickers/index.js';
 import { rollRandomImage } from './bot/randomImages.js';
@@ -168,6 +170,7 @@ export function processIncoming(event, sendMessage = undefined) {
 
 export async function processIncomingAdmitted(event, sendMessage = undefined) {
   event.receivedAtMs ||= Date.now();
+  event.accountId ||= String(event.raw?.self_id || readDb().settings.selfQq || '');
   const requestId = requestTraceIdFor(event);
   startRequestTrace(event, requestId);
   return withRequestTrace(requestId, async () => {
@@ -187,7 +190,16 @@ export async function processIncomingAdmitted(event, sendMessage = undefined) {
             traceEvent('REPLY', 'reply_aborted', { groupId: sendEvent?.groupId, userId: sendEvent?.userId });
             return Promise.resolve(undefined);
           }
-          return sendMessage(sendEvent, sendText, sendOptions);
+          const started = Date.now();
+          return Promise.resolve(sendMessage(sendEvent, sendText, sendOptions)).then(receipt => {
+            traceEvent('SEND','bubble_receipt',{status:receipt?.outcome || 'unconfirmed',durationMs:Date.now()-started,
+              messageId:receipt?.messageId || '',module:sendOptions?.originModule || 'reply',
+              text:String(sendText || '').slice(0,3000), simulated:inSandbox});
+            return receipt;
+          }, error => {
+            traceEvent('SEND','bubble_receipt',{status:'failed',durationMs:Date.now()-started,error:String(error?.message || error)});
+            throw error;
+          });
         }
       : undefined;
     try {
@@ -234,6 +246,10 @@ async function processIncomingInner(event, sendMessage = undefined) {
     return { replied: false, reason: '忽略机器人自己的消息' };
   }
 
+  if (inSandbox && (event.text.startsWith('/') || matchQuickCommand(event))) {
+    traceEvent('ROUTER','sandbox_command_skipped',{status:'skipped'});
+    return {replied:false,reason:'识别到指令。沙盒只预览聊天，不执行管理指令或外部 Bot 指令。'};
+  }
   const isPrivateOwner = event.type === 'private' && settings.ownerQq && String(event.userId) === String(settings.ownerQq);
   if (isPrivateOwner && event.text.startsWith('/')) {
     // Bare slash commands that belong to the LazyBot shortcut table are routed
@@ -270,7 +286,7 @@ async function processIncomingInner(event, sendMessage = undefined) {
   // Random images are an independent module. Run this before the osu-only
   // text router can return, so a group may keep spontaneous images enabled
   // while restricting Pippi's text replies to osu! commands.
-  if (event.type === 'group' && sendMessage && group?.randomImageEnabled === true) {
+  if (!inSandbox && event.type === 'group' && sendMessage && group?.randomImageEnabled === true) {
     const roll = rollRandomImage(event.groupId, group.randomImageRate);
     if (roll.file) {
       // 不 await：发图失败不该影响正常回复，也不该拖慢这一轮。
@@ -391,7 +407,7 @@ async function processIncomingInner(event, sendMessage = undefined) {
   // 是自己还是别人，也就分不出这句话是不是冲她来的。按 AstrBot 的做法查一次名字
   // （群名片优先，空则回退 QQ 昵称），随消息一起存下来：历史因此是准确的，
   // 渲染时也不必再查。查不到就留空，退回原来的号码，不影响别的。
-  const mentionNames = socialCandidate
+  const mentionNames = socialCandidate || inSandbox
     ? new Map((event.atTargets || []).map((id) => {
       const known = db.users.find((u) => String(u.groupId) === String(event.groupId) && String(u.userId) === String(id));
       return [String(id), { qq: String(id), card: '', nickname: known?.nickname || String(id) }];
@@ -425,10 +441,13 @@ async function processIncomingInner(event, sendMessage = undefined) {
         mentions: mentionNames.size ? [...mentionNames.values()] : undefined,
         atTargets: event.atTargets || [],
         replyMessageId: event.replyMessageId || '',
-        inContext: decision.inContext !== false,
+        modelExcluded: !llmWorkAllowed(db) || settings.globalPaused || userPolicy.policy === 'blocked'
+          || (event.type === 'group' && (!group?.enabled || ['silent','osu'].includes(group.mode))),
+        inContext: decision.inContext !== false && llmWorkAllowed(db) && !settings.globalPaused
+          && (event.type === 'private' || Boolean(group?.enabled && group.mode !== 'silent' && group.mode !== 'osu')),
         createdAt: nowIso()
       });
-      memoryTicket = recordMemoryObservation(draft, event, userPolicy, draft.messages.at(-1));
+      if (draft.messages.at(-1)?.inContext) memoryTicket = recordMemoryObservation(draft, event, userPolicy, draft.messages.at(-1));
       draft.decisions.push({
         id: crypto.randomUUID(),
         requestId: currentRequestTraceId(),
@@ -448,9 +467,11 @@ async function processIncomingInner(event, sendMessage = undefined) {
 
     // Group profile auto-update: increment pending counter, trigger if threshold reached
     if (event.type === 'group' && event.groupId && event.groupId !== 'private') {
-      incrementGroupProfilePending(db, event.groupId, event.text);
+      const canLearn = llmWorkAllowed(db) && !settings.globalPaused && group?.enabled && group.mode !== 'silent'
+        && group.mode !== 'osu' && userPolicy.policy !== 'blocked';
+      if (canLearn) incrementGroupProfilePending(db, event.groupId, event.text);
       const xpResult = processXpGain(event, db);
-      incrementPairPending(db, event.groupId, event.userId);
+      if (canLearn) incrementPairPending(db, event.groupId, event.userId);
 
       // Level-up phrase: generated and queued; delivered when pippi next
       // replies to this player (never popped as a standalone message).
@@ -559,7 +580,7 @@ async function processIncomingInner(event, sendMessage = undefined) {
       reason: output.replied ? '已发送' : output.error ? '生成或发送失败' : output.reason,
       evidenceIds: [], durationMs: 0, totalTokens: 0 });
     return output;
-  });
+  }, !priority && !conversationContext(db, event).continuationCandidate);
   if (socialCandidate && !result.replied && !result.merged && !result.error && !['本轮不参与'].includes(result.reason)) {
     // Queue expiry/permission changes are visible even before an LLM evaluation.
     const seen = readDb().socialV2.decisions.some((d) => d.scope === (event.type === 'group' ? 'group:' + event.groupId : 'private:' + event.userId)
@@ -567,6 +588,51 @@ async function processIncomingInner(event, sendMessage = undefined) {
     if (!seen) recordSocialDecision(event, { stage: 'guard', action: 'pass', reason: result.reason, evidenceIds: [], durationMs: 0, totalTokens: 0 });
   }
   return result;
+}
+
+export function conversationPlan(liveDb, event, canSend = true) {
+  const savingMode = tokenSaving(liveDb);
+  const agentRuntimeMode = agentRuntimeModeFor(liveDb);
+  const modelFirstRuntime = agentRuntimeMode === 'model_first';
+  const registryForTurn = loadRegistry(liveDb);
+  const hasEnabledBots = enabledBots(registryForTurn).length > 0;
+  const botTools = !savingMode && hasEnabledBots
+    ? buildBotToolSchemas(registryForTurn, { surface: modelFirstRuntime ? 'v2' : 'legacy' })
+    : [];
+  const filterPrompt = liveDb.settings.personaModulePrompts?.recommendation_filter;
+  if (filterPrompt) {
+    const recommendation = botTools.find(tool => tool.function.name === (modelFirstRuntime ? 'osu_recommend_beatmaps' : 'query_osu'));
+    if (recommendation) recommendation.function.description +=
+      '\n推图补充要求（仅用于理解偏好，仍按工具定义传入 filters）\n' + filterPrompt;
+  }
+  // 第二层：发图工具。只在 V2 运行时提供，第一层整批结束后由执行器切换。
+  const imageTools = !savingMode && modelFirstRuntime && hasEnabledBots
+    ? buildBotToolSchemas(registryForTurn, { surface: 'v2', phase: 'image' })
+    : [];
+  const osuSearchEnabled = !savingMode && isOsuSearchAvailable(liveDb);
+  const draw = buildPippiDrawCapability(liveDb, event);
+  const drawTool = canSend ? draw?.tool : undefined;
+  const visionImages = resolveConversationVisionImages(liveDb, event);
+  const recentImage = recentImageToolForTurn(liveDb, event);
+  const references = savingMode ? [] : conversationReferenceTools(liveDb, event);
+  const toolsForTurn = [
+    ...references.map(reference => reference.tool),
+    ...(recentImage ? [recentImage.tool] : []),
+    ...(drawTool ? [drawTool] : []),
+    ...botTools,
+    ...(osuSearchEnabled ? buildOsuSearchTools() : []),
+    ...(!savingMode ? buildIntrospectionTools() : []),
+  ];
+
+  const immediate = canSend && (event.type === 'private' || isDirectBotMention(event, liveDb.settings) || event.socialDirect);
+  if (immediate) for (const tool of imageTools) {
+    tool.function.parameters.properties.delivery = {
+      type: 'string', enum: ['with_reply', 'now', 'only'],
+      description: '默认 with_reply，等文字一起发送。用户明确要这张图且已确定可以回复时，now 表示图做好先发、继续分析，only 表示只发图并结束本轮。需要合并结果或还要核实时保留默认。',
+    };
+  }
+  return { savingMode, agentRuntimeMode, modelFirstRuntime, botTools, imageTools, osuSearchEnabled, draw, drawTool,
+    visionImages, recentImage, references, toolsForTurn, immediate };
 }
 
 async function generateConversationReply(event, sendMessage, decision) {
@@ -584,6 +650,8 @@ async function generateConversationReply(event, sendMessage, decision) {
   const readingScope = event.type === 'group' ? `group:${event.groupId}` : `private:${event.userId}`;
   let readingRevision = readPippiSelf(readDb()).revision;
   let readingProposal;
+  const earlyCards = new Set<string>();
+  const earlySent: string[] = [];
   const confirmedReceipts: string[] = [];
   const originalSend = sendMessage;
   // Track the actual answer separately from thinking notices and optional stickers.
@@ -633,9 +701,8 @@ async function generateConversationReply(event, sendMessage, decision) {
     readingRevision = readPippiSelf(liveDb).revision;
     const liveGroup = getGroup(liveDb, event.groupId) || { groupId: event.groupId, name: '私聊' };
     const liveUserPolicy = getUserPolicy(liveDb, event.groupId, event.userId);
-    const savingMode = tokenSaving(liveDb);
-    const agentRuntimeMode = agentRuntimeModeFor(liveDb);
-    const modelFirstRuntime = agentRuntimeMode === 'model_first';
+    const plan = conversationPlan(liveDb, event, Boolean(sendMessage));
+    const { savingMode, agentRuntimeMode, modelFirstRuntime } = plan;
     const messages = buildPrompt(liveDb, liveGroup, event, liveUserPolicy, {
       formatBuiltin: modelFirstRuntime ? rewriteLegacyToolReferencesForV2 : undefined,
     });
@@ -663,43 +730,16 @@ async function generateConversationReply(event, sendMessage, decision) {
     const stickerReplyEnabled = stickerCapability.enabled;
     const stickerReplyInstruction = stickerCapability.instruction;
 
-    const registryForTurn = loadRegistry(liveDb);
-    const hasEnabledBots = enabledBots(registryForTurn).length > 0;
-    const botTools = !savingMode && hasEnabledBots
-      ? buildBotToolSchemas(registryForTurn, { surface: modelFirstRuntime ? 'v2' : 'legacy' })
-      : [];
-    const filterPrompt = liveDb.settings.personaModulePrompts?.recommendation_filter;
-    if (filterPrompt) {
-      const recommendation = botTools.find(tool => tool.function.name === (modelFirstRuntime ? 'osu_recommend_beatmaps' : 'query_osu'));
-      if (recommendation) recommendation.function.description +=
-        '\n推图补充要求（仅用于理解偏好，仍按工具定义传入 filters）\n' + filterPrompt;
-    }
-    // 第二层：发图工具。只在 V2 运行时提供，第一层整批结束后由执行器切换。
-    const imageTools = !savingMode && modelFirstRuntime && hasEnabledBots
-      ? buildBotToolSchemas(registryForTurn, { surface: 'v2', phase: 'image' })
-      : [];
-    const osuSearchEnabled = !savingMode && isOsuSearchAvailable(liveDb);
-    const draw = buildPippiDrawCapability(liveDb, event);
-    const drawTool = sendMessage ? draw?.tool : undefined;
+    const { botTools, imageTools, osuSearchEnabled, draw, drawTool, visionImages, recentImage, references, toolsForTurn, immediate } = plan;
     if (draw && (drawTool || !draw.tool)) {
       if (drawTool) responseOptions.maxTokens = Math.max(responseOptions.maxTokens || 0, 4096);
       if (messages[0]?.role === 'system') messages[0].content += '\n\n' + draw.prompt;
     }
-    const visionImages = resolveConversationVisionImages(liveDb, event);
-    const recentImage = recentImageToolForTurn(liveDb, event);
-    const references = savingMode ? [] : conversationReferenceTools(liveDb, event);
-    const toolsForTurn = [
-      ...references.map(reference => reference.tool),
-      ...(recentImage ? [recentImage.tool] : []),
-      ...(drawTool ? [drawTool] : []),
-      ...botTools,
-      ...(osuSearchEnabled ? buildOsuSearchTools() : []),
-      ...(!savingMode ? buildIntrospectionTools() : []),
-    ];
     const useTools = toolsForTurn.length > 0;
     traceEvent('ROUTER', 'execution_path_selected', {
       route: useTools ? 'tool_loop' : 'direct_model',
       enabledToolNames: toolsForTurn.map((tool) => tool?.function?.name).filter(Boolean),
+      imageToolNames: imageTools.map(tool=>tool.function.name),
       agentRuntimeMode,
     });
 
@@ -778,6 +818,9 @@ async function generateConversationReply(event, sendMessage, decision) {
       let toolLoopProvider = '';
       const executeConversationTool = async (toolCall, context) => {
         assertLlmTurnActive();
+        if (inSandbox && toolCall?.function?.name === DRAW_TOOL_NAME) {
+          return {toolCallId:toolCall.id,ok:false,content:'沙盒仅展示绘图请求，未实际生成或发送。',error:'sandbox_skipped'};
+        }
         if (toolCall?.function?.name === DRAW_TOOL_NAME) {
           const prepared = reservePippiDraw(readDb(), event, toolCall, Boolean(drawTool), originalSend, toolLoopProvider || undefined);
           if (drawTool) {
@@ -833,7 +876,46 @@ async function generateConversationReply(event, sendMessage, decision) {
             }
             return finishTool(result);
           }
-          return finishTool(await executeToolCall(toolCall, context));
+          if (inSandbox && !sandboxQueryAllowed(osuCapabilityForToolCall(toolCall) || '')) {
+            return finishTool({toolCallId: toolCall.id, ok: false, content: '沙盒未执行这项外部操作，不能声称已经完成。', error: 'sandbox_skipped'});
+          }
+          let delivery = 'with_reply';
+          let execution = toolCall;
+          if (immediate && imageTools.some(t => t.function.name === toolCall.function.name)) {
+            let args;
+            try { args = JSON.parse(toolCall.function.arguments); } catch { /* the regular guard reports malformed input */ }
+            if (args && Object.hasOwn(args, 'delivery')) {
+              delivery = args.delivery;
+              if (!['with_reply','now','only'].includes(delivery)) {
+                return finishTool({toolCallId:toolCall.id, ok:false, content:'delivery 参数无效，请检查后重试', error:'invalid_delivery'});
+              }
+              delete args.delivery;
+              execution = {...toolCall, function:{...toolCall.function, arguments:JSON.stringify(args)}};
+            }
+          }
+          const result = finishTool(await executeToolCall(execution, context));
+          if (delivery === 'with_reply' || !result.ok || result.final || !result.images?.length || !sendReadingReply) return result;
+          // A successful, explicitly selected card can leave before the next
+          // generation. Recheck room policy and record its own receipt once.
+          const images = result.images.map(toolImageToCq).filter(Boolean);
+          const guard = socialDeliveryGuard(readDb(), event);
+          if (!images.length || guard || isReplyProcessAborted()) return {...result,ok:false,images:[],content:guard || '本轮未发送'};
+          const key = JSON.stringify([execution.function.name, execution.function.arguments]);
+          const delivered = {...result, images:[], deliverOnlyImages:[], directContent:'',
+            content: result.content + '\n该图片已发送，无需再次发送或另写引导语。', metadata:{...result.metadata,alreadyDelivered:true}};
+          if (earlyCards.has(key)) return delivered;
+          earlyCards.add(key);
+          progress?.stop();
+          stopStatusNotices();
+          deliveryStarted = true;
+          const receipt = await sendReadingReply(event, images.join('\n'), replyToCurrentMessageOptions(event,
+            sourceDetails({module:'tool',operation:toolCall.function.name},
+              {code:'requested_card',description:'按本轮请求先交付已生成的卡片。',audience:'requester'},event)));
+          if (receipt?.outcome !== 'confirmed_success') throw new Error('卡片送达未确认，本轮不重发');
+          earlySent.push(...images);
+          event.earlyCardDelivered = true;
+          traceEvent('SEND','card_delivered',{status:'ok',toolName:toolCall.function.name,imageCount:images.length,delivery});
+          return delivery === 'only' && context.canEndWithCard ? {...delivered,final:true,content:''} : delivered;
         } finally {
           if (progressTool !== undefined) progress?.toolFinished(progressTool, succeeded);
         }
@@ -956,6 +1038,11 @@ async function generateConversationReply(event, sendMessage, decision) {
       });
     }
 
+    if (earlySent.length && !String(ai.text || '').trim() && !toolImages.length && !toolDirectContent && !toolDeliverImages.length) {
+      return recordConversationSuccess({ event, settings:liveDb.settings, decision, ai, deliveredText:'', segments:earlySent,
+        toolImages:earlySent, toolDeliverImages:[], confirmedReceipts, readingScope, readingRevision, readingSources,
+        deliveredMediaImages:earlySent.map(toolImageToMediaInput).filter(Boolean) });
+    }
     if (combined) {
       const parsedEnvelope = parseStickerReply(ai.text);
       if (!parsedEnvelope.structured && /^\s*(?:```(?:json)?\s*)?[\[{]/i.test(ai.text)) {
@@ -980,6 +1067,7 @@ async function generateConversationReply(event, sendMessage, decision) {
         recordSocialDecision(event,{stage:'assessment',phase:'initial',action:event.socialAction,
           reason:'本轮生成结果已表达参与选择',evidenceIds:[],durationMs:0,totalTokens:0});
       }
+      if (participation && !participation.allow && earlySent.length) return {replied:true, reason:'已发送卡片，未追加文字'};
       if (participation && !participation.allow) return {replied:false,reason:'本轮不参与'};
       if(!String(parsedEnvelope.structured?parsedEnvelope.reply:ai.text).trim()&&!toolImages.length&&!toolDeliverImages.length&&!toolDirectContent
         &&!(parsedEnvelope.structured&&parsedEnvelope.mode==='image_only'&&parsedEnvelope.stickerId))throw new Error('模型没有返回可发送的正文');
@@ -1004,6 +1092,7 @@ async function generateConversationReply(event, sendMessage, decision) {
     let replyText = sanitizeReply(ai.text, liveDb.settings);
     const imageCqCodes = [...toolImages, ...toolDeliverImages].map(toolImageToCq).filter(Boolean);
     const hasDirectToolDelivery = Boolean(toolDirectContent || imageCqCodes.length > 0);
+    if (earlySent.length && !replyText && !hasDirectToolDelivery && !imageOnlySticker) return {replied:true, reason:'卡片已发送', images:earlySent};
     if (hasDirectToolDelivery) replyText = compactDirectToolLead(replyText, toolDirectContent);
     if (!replyText && !hasDirectToolDelivery && !imageOnlySticker && !stickerExplicitRequest) {
       if (usedTool) {
@@ -1415,6 +1504,10 @@ async function generateConversationReply(event, sendMessage, decision) {
   } catch (error) {
     progress?.stop();
     stopStatusNotices();
+    if (earlySent.length) {
+      traceEvent('REPLY','partial_delivery',{status:'degraded',error:String(error?.message || error)});
+      return {replied:true, reason:'已发卡片，后续回复未完成', images:earlySent};
+    }
     return await recordConversationFailure({
       event,
       sendMessage,

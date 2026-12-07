@@ -30,6 +30,8 @@ import { api, rememberAdminPassword, resetAdminAuthPrompt } from './lib/api.js';
 
 export function App() {
   const [tab, setTab] = useState('overview');
+  const [selection, setSelection] = useState({});
+  const navigate = (page, next = {}) => { setSelection(next); setTab(page); };
   const [state, setState] = useState(null);
 
   const [loadError, setLoadError] = useState('');
@@ -111,7 +113,7 @@ export function App() {
   const db = state.db;
   return <AppShell
     page={tab}
-    onNavigate={setTab}
+    onNavigate={navigate}
     db={db}
     oneBot={state.oneBot}
     onStopAll={async () => { await api('/api/stop-all', { method: 'POST', timeoutMs: 10000 }); refresh(); }}
@@ -119,17 +121,17 @@ export function App() {
     onLlmToggle={() => saveSettings({ llmEnabled: db.settings.llmEnabled === false })}
   >
     {loadError && <div className="osu-inline-warning" role="alert">连接刷新失败，正在显示上一次数据：{loadError}</div>}
-    {tab === 'overview' && <DashboardPage db={db} oneBot={state.oneBot} saveSettings={saveSettings} refreshState={refresh} onNavigate={setTab} />}
+    {tab === 'overview' && <DashboardPage db={db} oneBot={state.oneBot} saveSettings={saveSettings} refreshState={refresh} onNavigate={navigate} />}
     {tab === 'groups' && <GroupsPage db={db} refreshState={refresh} saveSettings={saveSettings} />}
     {tab === 'randomImages' && <RandomImagesPage db={db} refreshState={refresh} saveSettings={saveSettings} />}
-    {tab === 'agent' && <AgentPage db={db} />}
+    {tab === 'agent' && <AgentPage key={db.settings.selfQq} db={db} initial={selection} onNavigate={navigate} saveSettings={saveSettings} />}
     {tab === 'osu' && <OsuPage db={db} refreshState={refresh} />}
     {tab === 'members' && <MembersPage db={db} refreshState={refresh} />}
     {tab === 'persona' && <PersonaPage db={db} saveSettings={saveSettings} />}
-    {tab === 'memory' && <MemoryPage db={db} saveSettings={saveSettings} refreshState={refresh} />}
+    {tab === 'memory' && <MemoryPage db={db} initial={selection} saveSettings={saveSettings} refreshState={refresh} />}
     {tab === 'relationships' && <RelationshipsPage db={db} refreshState={refresh} />}
-    {tab === 'pippi' && <PippiPage db={db} onNavigate={setTab} />}
-    {tab === 'social' && <SocialPage db={db} refreshState={refresh} saveSettings={saveSettings} />}
+    {tab === 'pippi' && <PippiPage key={db.settings.selfQq} db={db} initial={selection} onNavigate={navigate} />}
+    {tab === 'social' && <SocialPage db={db} initial={selection} refreshState={refresh} saveSettings={saveSettings} />}
     {tab === 'profileLogs' && <ProfileLogsPage />}
     {tab === 'model' && <ModelsPage db={db} saveSettings={saveSettings} />}
     {tab === 'integrations' && <IntegrationsPage db={db} oneBot={state.oneBot} saveSettings={saveSettings} refreshState={refresh} />}

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { blockedMember } from './bot/observationPolicy.js';
 import { readDb, updateDb, nowIso, getDataDir } from './store.js';
 import { extractImageInputs, normalizeMessage } from './bot/cleaning.js';
 import { currentRequestTraceId, traceEvent } from './requestTrace.js';
@@ -26,6 +27,7 @@ export function startOwnMessageArchive(): void {
 export function stopOwnMessageArchive(): void {if(archiveRecovery)clearInterval(archiveRecovery);archiveRecovery=undefined;}
 
 function archiveRecord(record: any): boolean {
+  if (process.env.WUXIN_SANDBOX === '1') return false;
   try { saveOwnArchive(getDataDir(), record); return true; }
   catch { archiveDiagnostics.writeFailures++; traceEvent('ERROR', 'own_message_archive_write_failed', {status: 'degraded'}); return false; }
 }
@@ -77,7 +79,15 @@ export function quoteFromRecord(record: any, event: any, account: string) {
     originModule: record.originModule || '', deliveryOutcome: record.deliveryOutcome || 'received',
   };
 }
+export function unavailableQuote(db: any, event: any, sender?: string) {
+  if (sender && blockedMember(db,String(event.groupId),sender)) return true;
+  const account=messageAccount(db,event);
+  return (db.messages||[]).some((m:any)=>text(m.sourceMessageId||m.messageId)===text(event.replyMessageId)
+    && messageInConversation(m,event,account)
+    && (m.modelExcluded===true || blockedMember(db,String(event.groupId),m.role==='assistant'?m.replyToUserId:m.userId)));
+}
 export function resolveLocalQuote(db: any, event: any) {
+  if (unavailableQuote(db,event)) return undefined;
   const record = findMessageFact(db, event, event.replyMessageId);
   return record ? quoteFromRecord(record, event, messageAccount(db, event)) : undefined;
 }

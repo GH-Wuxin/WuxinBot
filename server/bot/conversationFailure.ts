@@ -44,7 +44,9 @@ export async function recordConversationFailure(input: ConversationFailureInput)
     && (event.replyToCurrentMessage === true || directConversation)) {
     const text = await generatePippiNotice(readDb(), {
       kind: 'reply_failed', facts: '本轮查询或回复未完成。原因是' + describeLlmFailure(failureKind) + '。',
-      context: event.text,
+      // A failure notice has no conversation history. In particular it must
+      // never invent the speaker of a quote or answer a failed query.
+      context: '仅说明本次未能完成，请对方稍后重试。不要回答原问题或猜测引用内容。',
     });
     if (text && !isReplyProcessAborted() && !socialDeliveryGuard(readDb(), event)) {
       const noticeSticker = pickCodeSticker('service_down');

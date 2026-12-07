@@ -9,7 +9,7 @@ import { stickerAvailabilityForGroup } from './stickers/delivery.js';
 import { tokenSaving } from './tokenSaving.js';
 import { isOsuSearchAvailable } from '../osu/search.js';
 import { loadRegistry, enabledBots } from '../bots/registry.js';
-import { findMessageFact, messageInConversation, messageAccount, conversationKey } from '../messageFacts.js';
+import { findMessageFact, messageInConversation, messageAccount, conversationKey, unavailableQuote } from '../messageFacts.js';
 import { settlePendingQuickObservations } from './quickContext.js';
 import { inspectOwnMessages, ownMessageInspectionTool, publicOwnMessage } from './ownMessageInspection.js';
 import { SELF_APPEARANCE_TOOL, selfAppearanceResult, selfAppearanceTool } from './selfAppearance.js';
@@ -44,7 +44,7 @@ export function runtimeCapabilities(db: any, event: any): CapabilityView[] {
       entry: safeText(entry.canonicalSyntax), kind: 'command', permission: permissionSentence(entry.permission),
       state: paused || disabled ? 'disabled' : !permitted ? 'needs_permission' : 'command_only' };
   });
-  const toolEnabled = !paused && !tokenSaving(db) && who.group?.mode !== 'osu';
+  const toolEnabled = !paused && db.settings.llmEnabled !== false && !tokenSaving(db) && who.group?.mode !== 'osu';
   const botsEnabled = enabledBots(loadRegistry(db)).length > 0;
   const tools: CapabilityView[] = CAPABILITY_CATALOG.filter(item => item.callable && (item.rollout !== 'owner_canary' || who.owner))
     .map(item => ({id:`tool.${item.name}`,description:safeText(item.description),entry:item.name,kind:'tool',
@@ -117,6 +117,7 @@ export function inspectMessage(db: any, event: any, args: any = {}) {
   // The transport may have verified an older/directly sent quote through QQ
   // even when the local journal has no row. Preserve that scoped author fact.
   const quote=event.quotedMessage, wanted=String(args.message_id||event.replyMessageId||'');
+  if(wanted && unavailableQuote(db,{...event,replyMessageId:wanted},quote?.userId))return {ok:false,error:'message_unavailable'};
   if(!rows.length&&args.recent_self!==true&&quote?.verified===true&&quote.scope===conversationKey(event)
     &&quote.accountId===messageAccount(db,event)&&String(quote.messageId)===wanted){
     return {ok:true,messages:[{messageId:wanted,sender:quote.isSelf===true?'pippi':'participant',

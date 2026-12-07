@@ -118,6 +118,7 @@ async function waitForPlayerJob(config: Configuration, osuUserId: string | numbe
   while (Date.now() < deadline) {
     let response: Awaited<ReturnType<typeof authorizedRequest>>;
     try {
+      if (start && process.env.WUXIN_SANDBOX === '1') throw new Error('沙盒不创建 PP+ 计算任务');
       response = await authorizedRequest(config, start ? startRoute : `/player/jobs/status?id=${id}`, start ? 'POST' : 'GET');
       failures = 0;
     } catch (error) {

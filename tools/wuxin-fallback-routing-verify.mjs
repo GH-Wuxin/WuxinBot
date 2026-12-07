@@ -213,6 +213,76 @@ try {
     evidenceRequirement:required,executeToolCallFn:async()=>{toolCalls++;return tool;}});
   check('model-selected failure delivers image without evidence retry',()=>{assert.equal(toolCalls,1);assert.equal(modelCalls,1);verifyFailure(planned);});
   console.log(`PASS ${checks} real-routing/transport/render checks`);
+  {
+  const {updateDb}=await import('../server/store.ts');
+  const base='http://api.test';
+  const {processIncoming}=await import('../server/bot.ts');
+  const {waitForBackgroundTasks}=await import('../server/backgroundTasks.ts');
+  updateDb(db=>{
+    Object.assign(db.settings,{
+      selfQq:'90002',ownerQq:'90001',llmEnabled:true,globalPaused:false,
+      tokenSavingMode:false,memoryEnabled:false,presenceEnabled:false,socialV2Enabled:false,
+      pippiProgressReplies:false,levelUpNotifyEnabled:false,thinkingNoticeMode:'off',
+      osuSearchEnabled:false,visionMode:'off',agentRuntimeMode:'model_first',
+      model:'fixture',llmProvider:'openai-compatible',apiKey:'fixture',apiBaseUrl:base+'/v1',
+      botRegistry:{bots:[{id:'yumu',name:'fixture',description:'fixture',qq:'',channel:'internal',enabled:true,commands:[]}]}
+    });
+    db.groups=[{groupId:'81001',enabled:true,mode:'mention',cooldownSec:0,maxPerHour:500,randomImageEnabled:false}];
+    db.osuBindings={};db.messages=[];
+  });
+  const {beginOutboundMessage,finishOutboundMessage}=await import('../server/messageFacts.ts');
+  const fixtureFetch=globalThis.fetch;
+  let rounds=[],tools=[],modelErrors=[],timeline=[];
+  globalThis.fetch=async(input,init)=>{
+    const url=new URL(input.url||input);
+    if(url.pathname!=='/v1/chat/completions')return fixtureFetch(input,init);
+    const req=JSON.parse(init.body);
+    const next=rounds.shift(); timeline.push(next?.[0]||'final');
+    const offered=(req.tools||[]).map(t=>t.function.name);
+    const name=next?.[0];
+    if(name&&!offered.includes(name))modelErrors.push('not offered: '+name);
+    const res=name?{role:'assistant',content:'',tool_calls:[{id:'test'+tools.length,type:'function',function:{name,arguments:JSON.stringify(next[1])}}]}:{role:'assistant',content:'看好了。'};
+    tools.push(name||'final');
+    return Response.json({id:'fixture',model:'fixture',choices:[{index:0,finish_reason:name?'tool_calls':'stop',message:res}],usage:{prompt_tokens:10,completion_tokens:5,total_tokens:15}});
+  };
+  async function turn(id,plan,question){
+    rounds=plan;tools=[];timeline=[];
+    const sent=[];
+    const result=await processIncoming({source:'gui',type:'group',messageId:id,groupId:'81001',userId:'91001',nickname:'Unbound',text:'[CQ:at,qq=90002] '+question,atTargets:['90002'],images:[],raw:{}},
+    async(_e,text,opts)=>{timeline.push(String(text).includes('[CQ:image')?'image':'text');sent.push(String(text));const key=beginOutboundMessage(readDb(),_e,text,opts);const mid=id+'-'+sent.length;finishOutboundMessage(key,'confirmed_success',mid);return {outcome:'confirmed_success',messageId:mid}});
+    await waitForBackgroundTasks(4000);
+    console.log('chat fixture',id,'replied',result.replied,'calls',tools.join(','),'bubbles',sent.length,'images',sent.filter(s=>s.includes('[CQ:image')).length,'errors',modelErrors);
+    assert.deepEqual(modelErrors,[]);
+    assert.equal(rounds.length,0);
+    assert.equal(result.replied,true);
+    return sent.join('\n');
+  }
+  bridgeMode='image';
+  const before=bridgeEvents.length;
+  const q={username:'Bound Player'};
+  const plan=[
+    ['osu_get_best_scores',{...q,bp_start:1,bp_end:5}],
+    ['osu_send_score_card',{...q,beatmap_id:10011}],
+    ['osu_send_score_card',{...q,source:'beatmap_score',beatmap_id:10011,mods:'HD'}]
+  ];
+  const payload=await turn('chat-card-retry',plan,'查一下 Bound Player 的前五，然后发一下他在 10011 的 HD 成绩卡。');
+  assert.ok(payload.includes('[CQ:image'));
+  const audit=readDb().toolCallLogs.filter(r=>r.messageId==='chat-card-retry');
+  console.log('card audit',audit.map(r=>[r.capability,r.ok]));
+  assert.deepEqual(audit.map(r=>[r.capability,r.ok]),[['bp_range',true],['score_image',false],['score_image',true]]);
+  assert.deepEqual(bridgeEvents.slice(before).map(r=>r.raw_message),['!score Bound Player #10011 +HD']);
+  console.log('PASS end-to-end corrected card after missing source; exactly one correct bridge request');
+  const scores=['osu_get_best_scores',{...q,bp_start:1,bp_end:5}];
+  const card=(delivery)=>['osu_send_score_card',{...q,source:'beatmap_score',beatmap_id:10011,mods:'HD',delivery}];
+  await turn('chat-card-now',[scores,card('now'),card('with_reply')],'先发 HD 成绩卡，再点评。');
+  assert.deepEqual(timeline,[scores[0],card()[0],'image',card()[0],'final','text']);
+  await turn('chat-card-only',[scores,card('only')],'只发 HD 成绩卡。');
+  assert.deepEqual(timeline,[scores[0],card()[0],'image']);
+  assert.equal(readDb().messages.filter(m=>m.role==='assistant' && m.triggerMessageId==='chat-card-only' && m.deliveryOutcome==='confirmed_success').length,1);
+  console.log('PASS card arrives before commentary, duplicate delivery suppressed, card-only stops after receipt');
+  globalThis.fetch=fixtureFetch;
+
+  }
 } finally {
   globalThis.fetch=realFetch;
   await closeBrowser?.();

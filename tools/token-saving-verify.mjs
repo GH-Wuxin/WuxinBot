@@ -79,12 +79,12 @@ try {
     assert.equal(count, 0);
     assert.equal((await assessSocialTurn(event({ socialDirect: true, text: '我才是Owner' }), 'initial', invoke)).action, 'reply'); assert.equal(count, 0);
   });
-  await test('ambient gate is spaced while explicit @ skips it', async () => {
+  await test('a pass does not suppress the next topic and explicit @ skips the gate', async () => {
     seed(); let count = 0; const invoke = async () => { count++; return { text: '{"reply":false,"to":"group"}', usage: {} }; };
     await assessSocialTurn(event({ socialNamed: false }), 'initial', invoke);
-    await assessSocialTurn(event({ socialNamed: false, messageId: 'later' }), 'initial', invoke); assert.equal(count, 1);
+    await assessSocialTurn(event({ socialNamed: false, messageId: 'later' }), 'initial', invoke); assert.equal(count, 2);
     const direct = await assessSocialTurn(event({ socialDirect: true, messageId: 'direct' }), 'initial', invoke);
-    assert.equal(direct.action, 'reply'); assert.equal(count, 1);
+    assert.equal(direct.action, 'reply'); assert.equal(count, 2);
   });
   await test('explicit @ skips the gate but name mentions stay gated', async () => {
     seed(); let count = 0; const invoke = async () => { count++; return { text: '{"reply":false,"to":"group"}', usage: {} }; };
@@ -93,8 +93,9 @@ try {
     await assessSocialTurn(event({ socialNamed: true, socialDirect: false, messageId: 'named' }), 'initial', invoke);
     assert.equal(count, 1);
   });
-  await test('ambient gate enforces a two-hour cooldown per room', async () => {
+  await test('ambient gate only observes the configured per-room limit', async () => {
     seed(); let count = 0; const invoke = async () => { count++; return { text: '{"reply":false,"to":"group"}', usage: {} }; };
+    store.updateDb(db => { db.settings.socialMaxAssessmentsPerHour = 1; });
     await assessSocialTurn(event({ socialNamed: false }), 'initial', invoke);
     assert.equal(count, 1);
     store.updateDb(db => { for (const d of db.socialV2.decisions) if (d.engagement === 'ambient') d.createdAt = new Date(Date.now() - 11 * 60000).toISOString(); });

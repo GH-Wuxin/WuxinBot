@@ -21,6 +21,7 @@ export interface RequestTraceEvent {
 }
 
 export interface RequestTrace {
+  accountId?: string;
   id: string;
   messageId: string;
   groupId: string;
@@ -43,10 +44,10 @@ const traces = new Map<string, RequestTrace>();
 const order: string[] = [];
 const subscribers = new Set<(trace: unknown) => void>();
 const MAX_SUBSCRIBERS = 32;
-const secretKey = /authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|cookie|password|passwd|secret/i;
+export const secretKey = /authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|cookie|password|passwd|secret/i;
 const secretValue = /\bBearer\s+[A-Za-z0-9._~+\/-]+=*|\b(?:sk|sess|key)-[A-Za-z0-9_-]{12,}/gi;
 
-function safeString(value: unknown, max = MAX_STRING) {
+export function safeString(value: unknown, max = MAX_STRING) {
   return String(value ?? '')
     .replace(secretValue, '[REDACTED]')
     .replace(/((?:authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|cookie|password|passwd|secret)\s*["']?\s*[:=]\s*["']?)[^"',\s}]+/gi, '$1[REDACTED]')
@@ -127,6 +128,7 @@ export function subscribeRequestTraces(listener: (trace: unknown) => void) {
 export function startRequestTrace(event: any, requestId = requestTraceIdFor(event)) {
   try {
     const trace: RequestTrace = {
+      accountId: String(event?.accountId || event?.raw?.self_id || ''),
       id: requestId,
       messageId: safeString(event?.messageId, 160),
       groupId: safeString(event?.groupId, 80),
@@ -171,7 +173,10 @@ export function traceEvent(phase: TracePhase, name: string, detail: Record<strin
   try {
     const requestId = currentRequestTraceId();
     const trace = traces.get(requestId);
-    if (!trace || trace.status !== 'active' || !TRACE_PHASES.includes(phase)) return;
+    // A foreground receipt closes the latency measurement. A later durable
+    // update may append its outcome without changing that completion time.
+    const background=name==='social_reflection_committed'||name==='memory_update_committed'||name==='pippi_self_reading';
+    if (!trace || (!background && trace.status !== 'active') || !TRACE_PHASES.includes(phase)) return;
     trace.eventCount += 1;
     const { status, durationMs, ...data } = detail;
     trace.events.push({
@@ -257,6 +262,19 @@ export function listRequestTraces(limit = 80) {
   } catch {
     return [];
   }
+}
+
+// Polling the left column needs only a few counters and outcomes. Avoid
+// copying every model response and every tool payload on each refresh.
+export function tracesForConsole(selected: string) {
+  const useful=new Set(['request_completed','request_failed','tool_call_started','bubble_receipt','partial_delivery']);
+  return order.flatMap(id=>{
+    const trace=traces.get(id);
+    if(!trace || (selected && id!==selected))return [];
+    if(selected)return [traceSnapshot(trace)];
+    return [traceSnapshot({...trace,events:trace.events.filter(e=>useful.has(e.name)).map(e=>
+      e.name==='tool_call_started'?{...e,data:undefined}:e)})];
+  });
 }
 
 export function extractProviderResponseTrace(response: any, drawEnabled = false) {

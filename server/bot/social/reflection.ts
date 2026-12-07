@@ -34,7 +34,14 @@ export function pruneExhaustedSocialReflections(): number {
   return stale.length;
 }
 function hasSources(db:any,snapshot:ReturnType<typeof captureSocialReflection>){
-  return snapshot.ids.every(id=>db.messages.some(m=>String(m.sourceMessageId||m.messageId||m.id)===id&&m.role==='user'
+  if (db.settings.globalPaused || String(db.settings.selfQq || '') !== snapshot.account) return false;
+  if (snapshot.event.type === 'group') {
+    const group = db.groups.find(g => String(g.groupId) === String(snapshot.event.groupId));
+    if (!group?.enabled || !['natural','light','mention'].includes(group.mode)) return false;
+    const denied = new Set((db.users || []).filter(u => String(u.groupId) === String(group.groupId) && u.policy === 'blocked').map(u => String(u.userId)));
+    if (denied.has(snapshot.event.userId) || snapshot.timeline.some(m => denied.has(m.senderId))) return false;
+  }
+  return snapshot.ids.every(id=>db.messages.some(m=>m.inContext!==false&&String(m.sourceMessageId||m.messageId||m.id)===id&&m.role==='user'
     &&String(m.senderId||m.userId)===snapshot.event.userId&&messageInConversation(m,snapshot.event,snapshot.account)));
 }
 

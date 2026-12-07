@@ -1,5 +1,6 @@
 import type { BotEvent, Db } from '../../types.js';
 import { normalizePippiSelf, validPippiAdditions } from './self.js';
+import { isolateObservations } from '../observationPolicy.js';
 import type { OwnerDirective, SocialAssessment, SocialPerson, SocialState, SocialTransition, SocialView } from './types.js';
 
 export const SOCIAL_DEFAULT_SCORE = 50;
@@ -35,10 +36,46 @@ export function validSocialState(value: unknown): value is SocialState {
       && typeof v.mood.label === 'string' && typeof v.mood.reason === 'string') && validPippiAdditions(value);
 }
 
+// A Desktop installation can change QQ identities. Keep the old account's
+// private data for a later switch back. Never resume its queued model work.
+const scopedCollections = () => ({
+  socialV2: emptySocialState(), ownerDirectives: [], groupProfiles: [], relationshipProfiles: [],
+  pendingPairCounts: {}, profileAutoAttempts: {}, profileV3: {}, profileLogs: [],
+});
+
+export function alignSocialAccount(db: any, historical?: Set<string>) {
+  const account = String(db.settings?.selfQq || '');
+  const previous = db.socialV2?.account;
+  if (previous === account) return;
+  if (typeof previous === 'string') {
+    db.socialByAccount ??= {};
+    if (!plainObject(db.socialByAccount)) throw new Error('账号归档无效，已停止切换');
+    const key = 'account:' + account;
+    const restored = db.socialByAccount[key] || scopedCollections();
+    if (!validSocialState(restored.socialV2)) throw new Error('旧账号社交记录无效，已停止切换');
+    db.socialV2.reflectionQueue = [];
+    const saved: Record<string, unknown> = {};
+    for (const name of Object.keys(scopedCollections())) {
+      saved[name] = db[name];
+      db[name] = restored[name];
+    }
+    db.socialByAccount['account:' + previous] = saved;
+    delete db.socialByAccount[key];
+    // Rows without an account were written by older builds. Once the
+    // installation changes identity, they cannot follow the new account.
+    for (const row of db.messages || []) {
+      if (!row.accountId && (!historical || historical.has(row.id))) row.accountId = previous || 'unattributed';
+    }
+  }
+  db.socialV2.account = account;
+}
+
 export function normalizeSocialState(db: any) {
   if (db.socialV2 === undefined) db.socialV2 = emptySocialState();
   if (!validSocialState(db.socialV2)) throw new Error('无效的 socialV2 数据；拒绝静默清空，请从备份恢复');
+  alignSocialAccount(db);
   normalizePippiSelf(db);
+  isolateObservations(db);
   db.ownerDirectives ??= [];
   if (!Array.isArray(db.ownerDirectives)) throw new Error('无效的 Owner 指令记录');
   // Identity is configuration, never an LLM-controlled score or a cached role.

@@ -12,11 +12,11 @@ const modes = { natural: '自然群友', light: '轻度参与', mention: '仅提
 const date = (value) => value ? new Date(value).toLocaleString('zh-CN') : '尚无记录';
 const score = (person) => person?.affinity.kind === 'owner' ? '特殊' : `${Number(person?.affinity.score ?? 50).toFixed(1)}`;
 
-export function SocialPage({ db, saveSettings, refreshState }) {
+export function SocialPage({ db, initial = {}, saveSettings, refreshState }) {
   const scopes = (db.groups || []).map((g) => ({ value: `group:${g.groupId}`, label: g.name || g.groupId }));
   if (db.settings.ownerQq) scopes.push({ value: `private:${db.settings.ownerQq}`, label: 'Owner 私聊' });
-  const [scope, setScope] = useState(scopes[0]?.value || '');
-  const [selected, setSelected] = useState('');
+  const [scope, setScope] = useState(initial.scope || scopes[0]?.value || '');
+  const [selected, setSelected] = useState(initial.userId || '');
   const [rankScope, setRankScope] = useState(scopes[0]?.value.startsWith('private:') ? 'global' : 'conversation');
   const [search, setSearch] = useState('');
   const [data, setData] = useState(null);
@@ -26,7 +26,7 @@ export function SocialPage({ db, saveSettings, refreshState }) {
   const [style, setStyle] = useState('');
   const [editing, setEditing] = useState(false);
   const [editRevision, setEditRevision] = useState(0);
-  const [budget, setBudget] = useState(db.settings.socialMaxAssessmentsPerHour || 60);
+  const [budget, setBudget] = useState(db.settings.socialMaxAssessmentsPerHour ?? 0);
   const requestRef = useRef(null);
   const load = useCallback(async () => {
     if (!scope) return;
@@ -57,8 +57,9 @@ export function SocialPage({ db, saveSettings, refreshState }) {
     <Card className="social-settings">
       <Switch checked={db.settings.socialV2Enabled === true} disabled={busy} label="V2 自然接话与关系" description="在现有群聊模式内运行；关闭后仅回应明确提及，保留关系记录。"
         onChange={(e) => { const enabled = e.target.checked; void mutate(() => saveSettings({ socialV2Enabled: enabled })); }} />
-      <div className="social-budget"><Input label="每会话每小时评估预算" type="number" min="1" max="300" value={budget} onChange={(e) => setBudget(e.target.value)} />
-        <Button disabled={busy} onClick={() => mutate(() => saveSettings({ socialMaxAssessmentsPerHour: Number(budget) }))}>保存预算</Button></div>
+      <div className="social-budget"><Input label="每群每小时自然接话评估次数（0 不限）" type="number" min="0" value={budget} onChange={(e) => setBudget(e.target.value)} />
+        <Button disabled={busy} onClick={() => mutate(() => saveSettings({ socialMaxAssessmentsPerHour: Number(budget) }))}>保存设置</Button></div>
+      <p className="social-note">群内连续消息会一起考虑。明确提及和对话延续优先，发言冷却与每小时发言次数由群设置控制。</p>
       <p>最近一小时：{data?.usage.calls || 0} 次社交判断 · {data?.usage.tokens || 0} tokens。回复生成和工具调用另计。</p>
     </Card>
     {error && <div className="social-error" role="alert">{error}</div>}

@@ -9,6 +9,8 @@ import type { MessageSource, MessageDeliveryFacts } from './messageProvenance.js
 // ── Incoming event (produced by oneBotToInternal) ──
 
 export interface BotEvent {
+  accountId?: string;
+  replyToCurrentMessage?: boolean;
   source: 'onebot' | 'gui' | 'pippi-activity';
   type: 'group' | 'private';
   messageId: string;

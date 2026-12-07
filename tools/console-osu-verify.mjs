@@ -118,7 +118,9 @@ const shell = render(AppShell, { page: 'overview', db, oneBot: {}, onNavigate: n
 assert.doesNotMatch(shell, /always in rhythm|CONTROL ROOM|made for the community|osu-shell-footer/);
 assert.match(shell, /id="pauseBtn"[^>]*>暂停<\/button>/);
 assert.match(render(AppShell, { page: 'overview', db: { ...db, settings: { ...db.settings, globalPaused: true } }, oneBot: {}, onNavigate: noop, onPauseToggle: noop }), /id="pauseBtn"[^>]*>恢复<\/button>/);
-assert.match(shell, /运行控制/);
+assert.match(shell, /Agent/);
+assert.match(shell, /Pippi/);
+assert.match(readFileSync(new URL('../src/components/layout/AppShell.jsx', import.meta.url), 'utf8'), /id: 'runtime', label: '运行控制'/);
 assert.match(overview, /Token 用量/);
 assert.doesNotMatch(overview, /API 通道计费与本地 Token 是两个口径/);
 assert.doesNotMatch(overview, /标准短上下文价估算/);

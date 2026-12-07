@@ -34,9 +34,11 @@ try {
  assert.equal(response.action,'pass');assert.equal(ok.socialAssessmentDiagnostic.stage,'assessment');
  assert.equal(store.readDb().socialV2.decisions.filter(d=>d.stage==='failure').length,70);
  assert.equal(assessmentFailureBackoffReason(store.readDb(),'group:20001'),'');
- // Success still spends normal quota, even for an explicit named candidate.
+ // The optional room limit only counts ambient evaluations.
  reset();store.updateDb(db=>{db.socialV2.decisions=Array.from({length:60},()=>row('assessment',1000,{engagement:'direct'}));});
- assert.match(assessmentBudgetReason(store.readDb(),{...event(),socialDirect:true},false),/小时预算/);
+ assert.equal(assessmentBudgetReason(store.readDb(),{...event(),socialDirect:true},false),'');
+ store.updateDb(db=>{db.socialV2.decisions=Array.from({length:60},()=>row('assessment',1000));});
+ assert.match(assessmentBudgetReason(store.readDb(),{...event(),socialDirect:false,socialNamed:false},false),/评估次数/);
  // Bounded exponential backoff: 30s, 60s, 120s, 240s, cap 300s, scoped and revalidation excluded.
  for(const [count,delay] of [[1,30000],[2,60000],[3,120000],[4,240000],[10,300000]]) {
   const now=Date.now(),db={socialV2:{decisions:Array.from({length:count},()=>row('failure',0))}};

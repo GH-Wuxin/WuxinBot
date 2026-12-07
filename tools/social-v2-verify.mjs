@@ -535,8 +535,9 @@ await test('ambient evaluations are paced, continuations and direct requests kee
   const invoke = async (_db, options) => { invoked++; const input = JSON.parse(options.messages.at(-1).content);
     return { text: JSON.stringify(assessment({ addressee: input.conversation.continuationCandidate ? 'bot' : 'group', evidenceIds: input.target.messageIds })), usage: {} }; };
   assert.ok(await runtime.assessSocialTurn(event(), 'initial', invoke)); assert.equal(invoked, 1);
+  store.updateDb(db => { db.settings.socialMaxAssessmentsPerHour = 1; });
   assert.equal(await runtime.assessSocialTurn(event({ messageId: 'cooldown' }), 'initial', invoke), null); assert.equal(invoked, 1);
-  assert.match(store.readDb().socialV2.decisions.at(-1).reason, /冷却|间隔/);
+  assert.match(store.readDb().socialV2.decisions.at(-1).reason, /控制台设置/);
   assert.ok(await runtime.assessSocialTurn(event({ socialDirect: true }), 'initial', invoke)); assert.equal(invoked, 2);
   store.updateDb(db => db.messages.push({ id: 'recent-bot', role: 'assistant', type: 'group', groupId: '20001', replyToUserId: '10003', createdAt: new Date().toISOString() }));
   assert.ok(await runtime.assessSocialTurn(event({ text: '然后呢' }), 'initial', invoke)); assert.equal(invoked, 3);
@@ -551,7 +552,7 @@ await test('guard floods cannot evict hourly assessment budgets', () => {
   assert.equal(store.readDb().socialV2.decisions.filter(d => d.stage === 'assessment').length, 1);
   assert.equal(store.readDb().socialV2.decisions.filter(d => d.stage === 'guard').length, 300);
 });
-await test('reply limits count failed attempts, deduplicate successful sends, and exclude the current reservation', () => {
+await test('reply limits count deliveries, deduplicate segments and ignore unsent decisions', () => {
   seed(); const db = structuredClone(store.readDb()), e = event(); db.groups[0].maxPerHour = 2; db.groups[0].cooldownSec = 30;
   const at = new Date().toISOString();
   db.decisions = [{ messageId: 'previous', groupId: '20001', shouldReply: true, createdAt: at }, { messageId: e.messageId, groupId: '20001', shouldReply: true, createdAt: at }];
@@ -559,6 +560,8 @@ await test('reply limits count failed attempts, deduplicate successful sends, an
   assert.match(policy.replyLimitReason(db, e), /冷却/);
   assert.equal(policy.replyLimitReason(db, { ...e, socialDirect: true }), '');
   db.decisions.push({ messageId: 'failed-send', groupId: '20001', shouldReply: true, createdAt: at });
+  assert.equal(policy.replyLimitReason(db, { ...e, socialDirect: true }), '');
+  db.messages.push({ id: 'second', role: 'assistant', groupId: '20001', deliveryOutcome:'confirmed_success', createdAt: at });
   assert.match(policy.replyLimitReason(db, { ...e, socialDirect: true }), /上限/);
   assert.equal(policy.replyLimitReason(db, { ...e, userId: '10001', socialDirect: true }), '');
 });
@@ -612,12 +615,12 @@ await test('full process: mentioning the bot in a third-party conversation is no
   await processIncoming(event({ text: 'Pippi 帮我解释一下' }), async (_, text) => sent.push(text));
   assert.ok(sent.length); assert.equal(store.readDb().socialV2.decisions.find(d => d.stage === 'delivery').engagement, 'direct');
 });
-await test('full process: an exhausted assessment budget cannot swallow a clear Owner name call', async () => {
+await test('full process: an exhausted ambient limit still lets the model judge an Owner name call', async () => {
   integrationSeed(); store.updateDb(db => { db.settings.socialMaxAssessmentsPerHour = 1;
     db.socialV2.decisions.push({ id: 'used', scope: 'group:20001', stage: 'assessment', action: 'pass', createdAt: new Date().toISOString() }); });
   const sent = [];
   await processIncoming(event({ userId: '10001', text: 'Pippi 你好' }), async (_, text) => sent.push(text));
-  assert.ok(sent.length); assert.equal(calls.filter(c => c.kind === 'social').length, 0);
+  assert.ok(sent.length); assert.equal(calls.filter(c => c.kind === 'social').length, 1);
   assert.equal(calls.filter(c => c.kind === 'chat').length, 1);
 });
 

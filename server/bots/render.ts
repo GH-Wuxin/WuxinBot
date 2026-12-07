@@ -19,7 +19,7 @@ import { detectRenderedImageType, getRenderServer, renderPanel } from './renderS
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Integration tests render real comparison cards. Keep their output and
 // pruning inside the isolated fixture directory.
-const RENDER_OUTPUT_DIR = process.env.NODE_ENV === 'test' && process.env.DATA_DIR
+const RENDER_OUTPUT_DIR = (process.env.NODE_ENV === 'test' || process.env.WUXIN_SANDBOX === '1') && process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR, 'yumu-renders')
   : path.resolve(__dirname, '..', '..', 'data', 'yumu-renders');
 // Rendered BP lists are cached per score signature so repeated "!bs 1-100"

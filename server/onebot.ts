@@ -20,7 +20,7 @@ import {
 import { createConnectionStatus } from './onebotStatus.js';
 import { tryResolveBotResponse } from './bots/executor.js';
 import { runInboundTask } from './bot/inboundGate.js';
-import { tryBeginOutboundMessage, finishOutboundMessage, observeSelfMessage, conversationKey, messageAccount } from './messageFacts.js';
+import { tryBeginOutboundMessage, finishOutboundMessage, observeSelfMessage, conversationKey, messageAccount, unavailableQuote } from './messageFacts.js';
 import { deliveryFacts, resolveMessageSource } from './messageProvenance.js';
 
 let ws;
@@ -303,7 +303,7 @@ export async function hydrateQuotedMessage(event) {
       : !data.group_id && data.message_type === 'private'
         && (senderId === String(event.userId) || senderId === account
           && String(data.target_id || data.peer_id || '') === String(event.userId));
-    if (!sameScope || data.message_id != null && String(data.message_id) !== replyMessageId) {
+    if (!sameScope || unavailableQuote(readDb(),event,senderId) || data.message_id != null && String(data.message_id) !== replyMessageId) {
       rememberQuotedMessageFailure(cacheKey);
       return event;
     }

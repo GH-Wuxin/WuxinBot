@@ -124,6 +124,7 @@ export interface PresenceCulture {
 }
 
 export interface PresenceGroup {
+  inner: PresenceSelf;
   groupId: string;
   people: Record<string, PresencePerson>;
   threads: PresenceThread[];
@@ -134,13 +135,15 @@ export interface PresenceGroup {
 }
 
 export interface PresenceState {
-  version: 1;
-  self: PresenceSelf;
+  version: 2;
+  account: string;
   groups: Record<string, PresenceGroup>;
   updatedAt: string;
 }
 
 export interface SocialState {
+  accountId?: string;
+  observationArchive?: { reason: string; at: string; value: unknown }[];
   reflectionQueue?: {
     key:string;event:SocialEvent;scope:string;account:string;ids:string[];timelineIds:string[];
     outcome:{action:SocialAction;replied:boolean};queuedAt:string;attempts:number;lastAttemptAt?:string;

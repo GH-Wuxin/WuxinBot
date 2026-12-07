@@ -75,7 +75,7 @@ export const initialDb = {
     socialV2Enabled: false,
     tokenSavingMode: false,
     presenceEnabled: false,
-    socialMaxAssessmentsPerHour: 60,
+    socialMaxAssessmentsPerHour: 0,
     llmProvider: process.env.LLM_PROVIDER || 'deepseek',
     apiKey: process.env.LLM_API_KEY || process.env.DEEPSEEK_API_KEY || '',
     apiBaseUrl: process.env.LLM_API_BASE_URL || DEEPSEEK_BASE_URL,

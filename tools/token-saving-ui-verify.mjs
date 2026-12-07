@@ -15,7 +15,7 @@ const bundle = await build({ stdin: { resolveDir: root, loader: 'jsx', contents:
   import React from 'react'; import {createRoot} from 'react-dom/client';
   import {App} from './src/App.jsx';
   createRoot(document.getElementById('root')).render(<App/>);` }, bundle: true, write: false, outdir: 'out',
-  define: { 'import.meta.env.DEV': 'false' } });
+  loader: { '.png': 'dataurl' }, define: { 'import.meta.env.DEV': 'false' } });
 let fail = false; const patches = [], current = structuredClone(initial);
 const server = http.createServer(async (req, res) => {
   const file = bundle.outputFiles.find(f => '/' + path.basename(f.path) === req.url);

@@ -68,7 +68,7 @@ const observationInvoke = async (_db, options) => {
 
 const reflectionInvoke = async () => ({
   text: JSON.stringify({
-    self: { mood: { label: '好奇', reason: '他今天状态不错' }, energy: 55, interest: 70, valence: 60, focus: ['打图手感'] },
+    self: { mood: { label: '好奇', reason: '他今天状态不错', publicTone:'期待', evidenceIds:['m-reflect'] }, energy: 55, interest: 70, valence: 60, focus: ['打图手感'] },
     people: [{ userId: '10003', impression: '喜欢打图，状态好的时候会分享', warmthDelta: 1.5, familiarityDelta: 0.5 }],
     threads: [{ topic: '今天的手感', status: 'open', participants: ['10003'], note: '还没说具体成绩' }],
     culture: [{ phrase: '手感不错', meaning: '打图状态好' }],
@@ -119,7 +119,8 @@ try {
     await presence.flushPresence('20001', { invoke: observationInvoke });
     await presence.reflectPresence('20001', { invoke: reflectionInvoke, force: true });
     const snapshot = presence.presenceSnapshot(store.readDb());
-    assert.equal(snapshot.self.mood.label, '好奇');
+    assert.equal(snapshot.self.mood.label, '期待');
+    assert.equal(presence.presenceSnapshot(store.readDb(), '20001').self.mood.label, '好奇');
     assert.equal(snapshot.groups['20001'].openThreads[0].topic, '今天的手感');
     assert.ok(snapshot.groups['20001'].openThreads[0].note);
     assert.equal(snapshot.groups['20001'].culture, 1);
@@ -132,7 +133,7 @@ try {
     store.updateDb(db => {
       db.messages = (db.messages || []).filter(m => !(m.role === 'assistant' && String(m.groupId) === '20001'));
       db.messages.push({
-        id: 'self-1', type: 'group', groupId: '20001', role: 'assistant', userId: 'bot',
+        id: 'self-1', accountId:'10002', type: 'group', groupId: '20001', role: 'assistant', userId: 'bot',
         nickname: '机器人', content: '嗯，我醒着呢', inContext: true, createdAt: new Date().toISOString(),
       });
     });
@@ -160,7 +161,7 @@ try {
     store.updateDb(db => {
       db.messages = (db.messages || []).filter(m => !(m.role === 'assistant' && String(m.groupId) === '20001'));
       db.messages.push({
-        id: 'self-2', type: 'group', groupId: '20001', role: 'assistant', userId: 'bot',
+        id: 'self-2', accountId:'10002', type: 'group', groupId: '20001', role: 'assistant', userId: 'bot',
         nickname: '机器人', content: '嗯，我醒着呢', inContext: true, createdAt: new Date().toISOString(),
       });
     });

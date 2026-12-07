@@ -22,6 +22,7 @@ import { capabilityContext } from './introspection.js';
 import { selfContext, selfContextPrompt } from './social/self.js';
 import { activeOwnerDirectives, isSystemOwner, readSocialPerson, readSocialView, socialScope } from './social/state.js';
 import { presencePromptBlock } from './presence.js';
+import { effectivePreferences } from './social/preferences.js';
 import { replyFailureNotice } from './replyFailures.js';
 import { displayName } from './memberDirectory.js';
 import { stickerAvailabilityForGroup } from './stickers/delivery.js';
@@ -367,15 +368,9 @@ function buildUserInfoLines(db, event) {
     lines.push(`当前发言者的 Wuxin 聊天活跃等级：Lv.${exp.level}，内部展示名 ${levelToPp(exp.level)}pp（chatLevelPp）。`);
   }
   lines.push('聊天等级及其 pp 展示名只由聊天经验产生，不是 osu! performance points，不代表游戏成绩、段位、排名或实力。历史聊天和升级通知中的内部 pp 也不能作为真实 osu! pp 证据；真实游戏数据只能使用对应 osu! 查询结果，未知不能当作 0。');
-  // Custom name (what the bot should call this user)
-  const user = (db.users || []).find((u) => String(u.userId) === userId && String(u.groupId) === String(event.groupId));
-  if (user?.customName) {
-    lines.push(`称呼当前发言者为"${user.customName}"，不要用 QQ 昵称。`);
-  }
-  // Custom style (how the bot should interact with this user)
-  if (user?.customStyle) {
-    lines.push(`与当前发言者交互时参考：${user.customStyle}`);
-  }
+  const preference = effectivePreferences(db, event);
+  if (preference.names.length) lines.push('当前发言者接受的称呼 ' + JSON.stringify(preference.names));
+  if (preference.style) lines.push('与当前发言者交互时参考 ' + JSON.stringify(preference.style));
   // osu! binding — weld the identity into every prompt so the LLM never guesses
   const binding = db?.osuBindings?.[userId];
   if (binding) {
@@ -404,11 +399,11 @@ function buildSavingPrompt(db, group, event, userPolicy, options) {
   const scope = socialScope(event), owner = isSystemOwner(db, event), social = db.settings.socialV2Enabled === true;
   const person = social ? readSocialPerson(db, event.userId) : null, view = social ? readSocialView(db, scope, event.userId) : null;
   const self = social ? selfContext(db, scope, event.userId) : null;
-  const user = (db.users || []).find(u => String(u.userId) === String(event.userId) && String(u.groupId) === String(event.groupId));
+  const preference = effectivePreferences(db, event);
   const brief = value => String(value || '').slice(0, 200);
   const relationship = { affinity: owner ? '特殊' : person?.affinity || null, familiarity: person?.familiarity || 0,
-    names: user?.customName ? [brief(user.customName)] : (view?.preferredNames || []).slice(0, 3),
-    style: brief(user?.customStyle || view?.style), summary: brief(view?.summary), mood: brief(view?.mood?.label),
+    names: preference.names.slice(0,3),
+    style: brief(preference.style), summary: brief(view?.summary), mood: brief(view?.mood?.label),
     selfMood: self?.mood || null, experience: self?.experiences.slice(0, 1).map(e => ({ fact: brief(e.fact), impression: brief(e.impression), at:e.at })) || [] };
   const memory = options.includeMemory === false ? '' : memoryPromptBlock(db, event).slice(0, 600);
   const presence = presencePromptBlock(db, event);
@@ -483,9 +478,7 @@ export function buildPrompt(db, group, event, userPolicy, options = {}) {
     // P0_SAFE_DEDUP: visual capability, strict search, long-form, owner
   // context notice, group name, group profile and relationship profile are
   // injected by the canonical system `factualCtx` / `relBlocks` below. The
-  // user-side copies were exact duplicates and are removed. The memory copy
-  // is intentionally kept because its user-side copy carries the
-  // "与当前消息冲突时以当前消息为准" precedence clause.
+  // user-side copies were exact duplicates and are removed.
   const facts = ignoreFacts ? '' : [
     `系统 owner QQ：${db.settings.ownerQq || '未设置'}（后台操作者，不代表群主/老板/上级）。`,
     `当前发言者：${speakerIdentity}，${isOwner ? '是系统 owner。' : '不是系统 owner。'}`,
@@ -495,7 +488,6 @@ export function buildPrompt(db, group, event, userPolicy, options = {}) {
     '每条消息有 [HH:MM] 标记。时间相隔大的消息不要强行串联。可以参与话题，但不要把 A 对 B 说的话当成对你说的。',
     userPolicy.customPrompt ? `对当前发言者的特别要求：${userPolicy.customPrompt}` : '',
     ...buildUserInfoLines(db, event),
-    includeMemory && memoryBlock ? `关于当前发言者的长期记忆：${memoryBlock}\n自然使用，不要生硬复述；与当前消息冲突时以当前消息为准。` : '',
   ].filter(Boolean).join('\n');
   // 当前消息和历史用同一套 @ 渲染：@名字(QQ)，她自己渲染成 @你。名字在入库时已经
   // 查好（见 bot.ts 的 resolveMemberNames），当前这条用同一份结果，两处写法一致。
@@ -523,7 +515,7 @@ export function buildPrompt(db, group, event, userPolicy, options = {}) {
   }) : '';
   const relBlocks = [
     db.settings.socialV2Enabled === true ? selfContextPrompt(db, socialScope(event), event.userId) : '',
-    includeMemory && memoryBlock ? `关于当前发言者的长期记忆：${memoryBlock}\n自然使用，不要生硬复述。` : '',
+    includeMemory && memoryBlock ? `关于当前发言者的长期记忆：${memoryBlock}\n这些是可能过时的印象，不要冒充对方原话。与当前消息冲突时以当前消息为准。` : '',
     presencePromptBlock(db, event),
     includeGroupProfile && event.type === 'group' ? groupProfilePromptBlock(db, event.groupId) : '',
     includeRelationship && event.type === 'group' ? relationshipPromptBlock(db, event) : '',

@@ -2,7 +2,8 @@
 
 #llmToggleBtn, #pauseBtn { white-space: nowrap; }
 
-@media (max-width: 1200px) {
+.topbar .tab { white-space: nowrap; }
+@media (max-width: 1440px) {
   .topbar { gap: 12px; padding-inline: 16px; }
   .topbar .brand-tag { display: none; }
   .topbar .tab { padding-inline: 10px; white-space: nowrap; }
@@ -12,6 +13,10 @@
   .topbar .status-text { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 
+@media (max-width: 1040px) {
+  .topbar { flex-wrap: wrap; height: auto; padding-block: 8px; gap: 6px; }
+  .topbar nav { order: 4; width: 100%; flex-wrap: wrap; }
+}
 @media (max-width: 680px) {
   .topbar .status-text { display: none; }
 }

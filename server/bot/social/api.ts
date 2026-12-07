@@ -15,7 +15,9 @@ export function mountSocialApi(app: Express) {
     const db = readDb(), self = readPippiSelf(db);
     const all = self.experiences.filter(e => selfScopeVisible(e.scope, scope)).slice().reverse();
     const offset = Math.max(0, Math.floor(Number(req.query.offset) || 0));
-    res.json({ ok: true, self: { revision: self.revision, mood: self.mood, focus: self.focus, updatedAt: self.updatedAt },
+    const mood = !self.mood || selfScopeVisible(self.mood.scope,scope) ? self.mood
+      : {label:self.mood.publicTone,publicTone:self.mood.publicTone,scope:'public',updatedAt:self.mood.updatedAt,reason:''};
+    res.json({ ok: true, self: { revision: self.revision, mood, focus: self.focus.filter(f=>selfScopeVisible(f.scope,scope)), updatedAt: self.updatedAt },
       experiences: all.slice(offset, offset + 30), total: all.length, activity: pippiActivityStatus(db) });
   });
   const editExperience = (req, res) => {

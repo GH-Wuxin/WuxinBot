@@ -1,4 +1,5 @@
 import { AsyncResource } from 'node:async_hooks';
+import { registerPublicFeature } from './features.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -91,9 +92,15 @@ function drawSources(db: any, event: any): DrawSource[] {
   return [...own, ...quoted, { id: 'pippi_self', kind: 'builtin' }];
 }
 
-function usesDeepSeekApi(db: any, provider = llmProvider(db)): boolean {
+export function usesDeepSeekApi(db: any, provider = llmProvider(db)): boolean {
   return provider === 'deepseek' || (provider === 'openai-compatible' && apiHostFromUrl(db.settings.apiBaseUrl) === DEEPSEEK_HOST);
 }
+
+registerPublicFeature({
+  id:'drawing',trigger:'conversation',visibility:'public',
+  description:'按群友的明确请求画图或改图。需要本群允许且当前模型通道支持。',
+  state:(db,event)=>!usesDeepSeekApi(db)&&pippiDrawEnabled(db,event)?'available':'disabled',
+});
 
 export function buildPippiDrawCapability(db: any, event: any): DrawCapability | null {
   if (!llmWorkAllowed(db)) return null;

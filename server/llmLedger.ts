@@ -1,4 +1,6 @@
 import { updateDb } from './store.js';
+import { parentPort } from 'node:worker_threads';
+import { inSandbox } from './sandboxPolicy.js';
 import { applyUsageTotals, recordOpenAIUsage, usageEventFields } from './usage.js';
 import { currentRequestIdentity, redactTraceValue, traceEvent } from './requestTrace.js';
 
@@ -17,6 +19,9 @@ interface Invocation {
 // One logical provider invocation (including unknown usage on failure), before
 // tool synthesis/QQ delivery. No prompts, output text or credentials are stored.
 export function recordLlmInvocation(call: Invocation) {
+  if (inSandbox) parentPort?.postMessage({ kind: 'usage', call: {
+    ...call, purpose: 'sandbox/' + call.purpose, error: call.error ? '沙盒模型调用失败' : undefined,
+  } });
   const usage = { ...call.usage, accounted: false };
   const usageKnown = typeof usage.usage_known === 'boolean' ? usage.usage_known
     : ['total_tokens', 'prompt_tokens', 'input_tokens', 'completion_tokens', 'output_tokens']

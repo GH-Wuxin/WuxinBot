@@ -1,4 +1,3 @@
-import { tokenSaving } from '../tokenSaving.js';
 import { conversationBeforeTurn } from '../contextSearch.js';
 import { getUserPolicy } from '../gate.js';
 import { textWithoutControlPlaceholders } from '../cleaning.js';
@@ -6,14 +5,6 @@ import { isSystemOwner } from './state.js';
 import { isVerifiedSelfQuote, messageInConversation, messageAccount } from '../../messageFacts.js';
 import { isLlmEnabled, llmWorkAllowed, LLM_DISABLED_MESSAGE } from '../../llmPolicy.js';
 import type { SocialEvent } from './types.js';
-
-/**
- * Ambient participation is the only social LLM call that can be triggered by
- * ordinary group chatter. Keep it on a slow per-room cadence so a busy room
- * cannot spend the whole token budget on deciding not to speak. Direct
- * requests and likely continuations bypass this cooldown.
- */
-export const AMBIENT_COOLDOWN_MS = 120 * 60_000;
 
 export function participationStatus(db: any, group: any) {
   const mode = !group?.enabled || db.settings.globalPaused || !isLlmEnabled(db) ? 'silent'
@@ -26,6 +17,8 @@ export function participationStatus(db: any, group: any) {
 
 /** Deterministic boundaries only. Meaning and participation are decided by the model. */
 export function chatAdmissionReason(db: any, event: SocialEvent, direct: boolean): string {
+  const account=event.accountId || event.raw?.self_id;
+  if (account && db.settings.selfQq && String(account)!==String(db.settings.selfQq)) return '机器人账号已变化';
   if (db.settings.globalPaused) return '机器人处于全局暂停状态';
   if (!llmWorkAllowed(db)) return LLM_DISABLED_MESSAGE;
   if (event.type === 'private') return isSystemOwner(db, event) ? '' : '私聊仅对 Owner 开放';
@@ -68,26 +61,14 @@ export function replyLimitReason(db: any, event: SocialEvent, continuation = fal
   const ownIds = new Set(event.socialMessageIds || [event.messageId]);
   const attempts = new Map<string, number>();
   for (const m of db.messages || []) if (m.role === 'assistant' && !['random_image','notice'].includes(m.originModule) && String(m.groupId) === String(event.groupId)) {
-    attempts.set(String(m.replyToMessageId || m.id), Date.parse(m.createdAt));
-  }
-  for (const d of db.decisions || []) if (d.shouldReply && String(d.groupId) === String(event.groupId)) {
-    const key = String(d.messageId || d.id);
-    if (!attempts.has(key)) attempts.set(key, Date.parse(d.createdAt));
+    if (m.deliveryOutcome && m.deliveryOutcome !== 'confirmed_success') continue;
+    attempts.set(String(m.triggerMessageId || m.replyToMessageId || m.id), Date.parse(m.createdAt));
   }
   const recent = [...attempts].filter(([id, at]) => !ownIds.has(id) && Date.now() - at < 3600_000).map(([, at]) => at);
   if (recent.length >= Math.max(1, Number(group?.maxPerHour ?? 20))) return '已达到本群每小时回复上限';
   if (!event.socialDirect && !continuation && recent.length
     && Date.now() - Math.max(...recent) < Math.max(0, Number(group?.cooldownSec ?? 30)) * 1000) return '本群回复冷却中';
   return '';
-}
-
-function ambientCooldownReason(db: any, scope: string, event: SocialEvent, resumed: boolean): string {
-  if (event.socialDirect || resumed || conversationContext(db, event).continuationCandidate) return '';
-  const now = Date.now();
-  const cooling = (db.socialV2?.decisions || []).some((d: any) => d?.scope === scope
-    && d.engagement === 'ambient' && d.stage === 'assessment'
-    && d.phase !== 'revalidation' && now - Date.parse(d.createdAt) < AMBIENT_COOLDOWN_MS);
-  return cooling ? `${tokenSaving(db) ? '节能模式：' : ''}自然接话冷却中（120 分钟）` : '';
 }
 
 /** Failed requests have a separate short cooldown, never consume normal assessment quota.
@@ -111,29 +92,10 @@ export function assessmentBudgetReason(db: any, event: SocialEvent, resumed: boo
   const scope = event.type === 'private' ? `private:${event.userId}` : `group:${event.groupId}`;
   const failureBackoff = assessmentFailureBackoffReason(db, scope);
   if (failureBackoff) return failureBackoff;
-  const calls = db.socialV2.decisions.filter((d) => d.scope === scope && d.stage === 'assessment'
-    && d.phase !== 'revalidation' && Date.now() - Date.parse(d.createdAt) < 3600_000);
-  // The two-hour room cooldown is the primary ambient limiter; the hourly and
-  // ten-minute checks below remain as defensive fallbacks.
-  const cooldown = ambientCooldownReason(db, scope, event, resumed);
-  if (cooldown) return cooldown;
-  if (tokenSaving(db)) {
-    if (event.socialDirect || resumed || conversationContext(db, event).continuationCandidate) return '';
-    const ambient = calls.filter(d => d.engagement === 'ambient');
-    if (ambient.length >= Math.min(6, Number(db.settings.socialMaxAssessmentsPerHour || 60))) return '节能模式：自然门控达到小时额度';
-    if (ambient.some(d => Date.now() - Date.parse(d.createdAt) < 10 * 60_000)) return '节能模式：自然门控间隔中';
-    return '';
-  }
-  const budget = Math.max(1, Math.min(300, Number(db.settings.socialMaxAssessmentsPerHour || 60)));
-  if (calls.length >= budget) return '本会话社交评估达到小时预算；关系保持不变';
-  if (event.socialDirect || resumed || conversationContext(db, event).continuationCandidate) return '';
-  // Pace ambient evaluations with a burst of three; explicit requests and
-  // likely continuations need not wait for an ambient slot. No text scoring.
-  const interval = 3600_000 / budget;
-  let next = 0;
-  for (const call of calls.filter((d) => d.engagement === 'ambient' && d.phase === 'initial')
-    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))) {
-    next = Math.max(next, Date.parse(call.createdAt)) + interval;
-  }
-  return Date.now() < next - 2 * interval ? '自然接话评估间隔中，保留上下文等待下一次机会' : '';
+  if (event.socialDirect || event.socialNamed || resumed || conversationContext(db, event).continuationCandidate) return '';
+  const limit = Number(db.settings.socialMaxAssessmentsPerHour || 0);
+  if (limit <= 0) return '';
+  const calls = db.socialV2.decisions.filter(d => d.scope === scope && d.stage === 'assessment'
+    && d.engagement === 'ambient' && d.phase === 'initial' && Date.now() - Date.parse(d.createdAt) < 3600_000);
+  return calls.length >= limit ? '已达到控制台设置的本群自然接话评估次数' : '';
 }

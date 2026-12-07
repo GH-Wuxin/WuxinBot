@@ -235,6 +235,7 @@ export function listPromptCalls(limit = 24) {
   return [...promptCalls.values()].slice(-bounded).reverse();
 }
 
-export function clearPromptCallsForTest() {
+export function clearPromptCalls() {
   promptCalls.clear();
 }
+export const clearPromptCallsForTest = clearPromptCalls;

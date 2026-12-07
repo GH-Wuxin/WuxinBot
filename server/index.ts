@@ -18,7 +18,8 @@ import { mountSocialApi } from './bot/social/api.js';
 import { startPippiActivity, stopPippiActivity } from './bot/activity.js';
 import { startSocialReflections, stopSocialReflections, getSocialReflectionQueueStats } from './bot/social/reflection.js';
 import { participationStatus } from './bot/social/policy.js';
-import { runSandboxPreview } from './sandboxPreview.js';
+import { runSandboxPreview, clearSandbox } from './sandboxPreview.js';
+import { agentRuns, capabilityReport, consoleValue } from './agentConsole.js';
 import { getReplyQueueStats } from './bot/queue.js';
 import { abortReplyProcess, listReplyProcesses } from './bot/replyProcesses.js';
 import { getHealth, getRecalcProgress, startRecalc, tickRecalc, stopRecalc, finishRecalc, setBotPaused } from './health.js';
@@ -45,7 +46,7 @@ import { validateStickerCatalog } from './bot/stickers/index.js';
 import { mountStickerRoutes } from './api/stickerRoutes.js';
 import { mountOsuRoutes } from './api/osuRoutes.js';
 import { getPippiPromptSectionCatalog } from './bot/persona.js';
-import { getPersonaStudioCatalog, listPromptCalls } from './promptStudio.js';
+import { getPersonaStudioCatalog, listPromptCalls, clearPromptCalls } from './promptStudio.js';
 import {
   getCodexAccountStatus,
   getCodexRateLimits,
@@ -359,11 +360,20 @@ app.get('/api/presence', (_req, res) => {
   res.json(ok(presenceSnapshot(readDb())));
 });
 
+// Mixed legacy summaries stay out of ordinary page payloads, sandbox copies
+// and model tools. Only a local operator can explicitly open one at a time.
+app.get('/api/pippi/observation-archive', (req, res) => {
+  res.set('Cache-Control','no-store');
+  if (!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')) return res.sendStatus(403);
+  const records=readDb().socialV2?.observationArchive || [];
+  const index=Math.max(0,Math.floor(Number(req.query.index)||0));
+  const record=records[records.length-1-index];
+  res.json({ok:true,total:records.length,record:consoleValue(record)});
+});
+
 app.get('/api/pippi/overview', (req, res) => {
-  res.json(ok(buildPippiOverview(readDb(), {
-    groupId: String(req.query.groupId || ''),
-    userId: String(req.query.userId || ''),
-  })));
+  res.set('Cache-Control','no-store');
+  res.json(ok(buildPippiOverview(readDb(), req.query)));
 });
 
 app.get('/api/state', (_req, res) => {
@@ -680,7 +690,7 @@ app.post('/api/settings', async (req, res) => {
   const settingsBefore = readDb().settings;
   const requested = req.body || {};
   if ('socialV2Enabled' in requested && typeof requested.socialV2Enabled !== 'boolean') return res.status(400).json({ ok: false, error: 'V2 开关必须为布尔值' });
-  if ('socialMaxAssessmentsPerHour' in requested && (!Number.isInteger(requested.socialMaxAssessmentsPerHour) || requested.socialMaxAssessmentsPerHour < 1 || requested.socialMaxAssessmentsPerHour > 300)) return res.status(400).json({ ok: false, error: '社交评估小时预算必须为 1–300' });
+  if ('socialMaxAssessmentsPerHour' in requested && (!Number.isSafeInteger(requested.socialMaxAssessmentsPerHour) || requested.socialMaxAssessmentsPerHour < 0)) return res.status(400).json({ ok: false, error: '自然接话评估次数应为非负整数，0 为不限' });
   const preservePplusSecret = requested.pplusClientSecret === undefined ||
     ['', '已填写', '已设置'].includes(requested.pplusClientSecret);
   const pplusPatch = {
@@ -987,11 +997,28 @@ app.post('/api/simulate', async (req, res) => {
   res.json(ok({ result, ...compactDbResponse() }));
 });
 
-// Decision sandbox — reads DB, applies overrides, returns decision+context, never writes
+app.delete('/api/agent/prompt-snapshots', (_req,res)=>{
+  clearPromptCalls();
+  res.json({ok:true});
+});
+app.get('/api/agent/runs', (req, res) => {
+  res.set('Cache-Control','no-store');
+  try { res.json(agentRuns(readDb(), req.query)); }
+  catch (error:any) { res.status(404).json({ok:false,error:error.message}); }
+});
+app.get('/api/agent/capabilities', (req, res) => {
+  try { res.json(capabilityReport(readDb(), req.query)); }
+  catch (error:any) { res.status(400).json({ok:false,error:error.message}); }
+});
+app.delete('/api/sandbox/:id', (req,res) => {
+  clearSandbox(String(req.params.id)); res.json({ok:true});
+});
 app.post('/api/sandbox', async (req, res) => {
-  // Sandbox previews run in a dedicated module that copies store data before
-  // applying overrides; the route body must stay free of direct db mutation.
-  res.json(await runSandboxPreview(req.body));
+  const controller = new AbortController();
+  res.on('close', () => controller.abort());
+  res.set('Cache-Control','no-store');
+  try { res.json(await runSandboxPreview(req.body, controller.signal)); }
+  catch (error:any) { if (!res.destroyed) res.status(400).json({ok:false,error:String(error.message || '沙盒运行失败')}); }
 });
 
 app.post('/api/clear-context/:groupId', (req, res) => {

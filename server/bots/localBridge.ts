@@ -7,6 +7,7 @@
 // invocation, not QQ forwarding: the bot answers only on this connection and
 // the original rendering (panels, text cards) comes back untouched.
 import WebSocket from 'ws';
+import { inSandbox } from '../sandboxPolicy.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -348,6 +349,7 @@ export function callLocalBot(
   context: LocalBotCallContext,
   timeoutMs = 45_000,
 ): Promise<LocalBotReply> {
+  if (inSandbox) return Promise.reject(new Error('沙盒不向外部 Bot 发出指令'));
   const endpoint = ENDPOINTS[botId];
   if (!endpoint) return Promise.reject(new Error(`未知的本地 bot: ${botId}`));
   if (!command) return Promise.reject(new Error(`本地 bot ${botId} 指令为空`));
@@ -703,5 +705,5 @@ export function callLocalBot(
 
 /** True when the given bot has a local endpoint configured. */
 export function hasLocalEndpoint(botId: string): boolean {
-  return Boolean(ENDPOINTS[botId]);
+  return !inSandbox && Boolean(ENDPOINTS[botId]);
 }
