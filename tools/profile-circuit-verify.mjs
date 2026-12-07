@@ -117,6 +117,7 @@ try {
   const { maybeUpdateMemoryProfile } = await import('../server/bot/memory.ts');
   ensureStore();
   const sample = (userId, index) => ({
+    id: userId + '-' + index, field:'behavior', source:'observed-behavior', strength:'moderate',
     content: `${userId} 的有效画像样本 ${index}`,
     type: 'text', usedForProfile: true, riskLevel: 'normal', reason: '真实文本',
     context: { groupId: 'g1', messageId: `${userId}-${index}`, nearby: [], atTargets: [] },
@@ -138,7 +139,10 @@ try {
     db.settings.apiBaseUrl = `http://127.0.0.1:${unavailable.address().port}/v1`;
     db.settings.apiKey = 'circuit-test-key';
     db.settings.model = 'circuit-test-model';
-    db.memories = [memory('c1'), memory('c2')];
+    db.groups = [{ groupId:'g1', enabled:true, mode:'natural' }];
+    db.memories = ['c1','c2'].map(userId => ({userId, enabled:true, profiles:[
+      {...memory(userId), groupId:'g1', accountId:'bot', revision:0, pendingIds:[]},
+    ]}));
     db.messages = [];
     db.profileLogs = [];
     db.decisions = [];

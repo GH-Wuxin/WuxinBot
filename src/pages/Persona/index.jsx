@@ -196,10 +196,10 @@ export function PersonaPage({ db, saveSettings }) {
 
         {selected.type === 'global' && <div className="card">
           <div className="card-head"><span className="card-title">全局人格补充</span></div>
-          <div className="note">保留旧设置语义：它是用户自定义补充，不会覆盖 Pippi 的内置身份核心。</div>
+          <div className="note">这里可以补充 pippi 的表达习惯。身份和权限仍按原设置执行。</div>
           <div className="field"><label>机器人名称</label><input value={draft.botNames} onChange={(event) => updateDraft({ botNames: event.target.value })} placeholder="多个名称用英文逗号分隔" /></div>
           <div className="field"><label>跨场景人格补充</label><textarea rows="10" spellCheck={false} value={draft.personalityPrompt} onChange={(event) => updateDraft({ personalityPrompt: event.target.value })} /></div>
-          <div className="note">此补充目前随主要对话与 osu! 分析人格链路注入。独立画像、审核等模块使用各自的模块补充设置。</div>
+          <div className="note">普通对话和节能对话都会保留这段原文。能否看图、调用工具取决于当前模型和开关。画像和审核使用各自的模块补充。</div>
         </div>}
 
         <div className="card">

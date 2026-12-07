@@ -31,7 +31,8 @@ try {
   assert.equal('osuAnalyze' in migrated.settings.commandPermissions, false);
   assert.equal('osuClearHistory' in migrated.settings.commandPermissions, false);
   assert.equal('pplusReferences' in migrated.settings, false);
-  assert.equal('osu_analyzer' in migrated.settings.personaModulePrompts, false);
+  assert.equal(migrated.settings.personaModulePrompts.osu_analyzer, 'retired supplement');
+  assert.equal(getPersonaStudioCatalog(migrated.settings).some(m => m.id === 'osu_analyzer'), false);
   assert.equal(migrated.settings.personaModulePrompts.pippi_activity, 'keep this');
   assert.equal(migrated.osuAnalyses[0].fullText, 'existing historical report');
 

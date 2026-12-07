@@ -1,4 +1,6 @@
 import http from 'node:http';
+import assert from 'node:assert/strict';
+import { WebSocketServer } from 'ws';
 import {
   assertNotProduction,
   cleanupTestDir,
@@ -17,6 +19,8 @@ const productionBefore = productionDbSnapshot();
 let llmCalls = 0;
 const requestToolInventories = [];
 const observedToolEnvelopes = [];
+const limits = [];
+const bridgeCommands = [];
 
 const server = http.createServer((req, res) => {
   let raw = '';
@@ -30,6 +34,15 @@ const server = http.createServer((req, res) => {
       return;
     }
 
+    if (url.pathname === '/api/v2/users/1234567/scores/best') {
+      limits.push(url.searchParams.get('limit'));
+      res.end('[]');
+      return;
+    }
+    if (url.pathname === '/api/v2/users/1234567/scores/recent') {
+      res.end('[]');
+      return;
+    }
     if (url.pathname === '/api/v2/users/1234567/osu') {
       res.end(JSON.stringify({
         id: 1234567,
@@ -110,6 +123,19 @@ await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const port = server.address().port;
 process.env.OSU_TOKEN_URL = `http://127.0.0.1:${port}/oauth/token`;
 process.env.OSU_API_BASE_URL = `http://127.0.0.1:${port}/api/v2`;
+const bridge = new WebSocketServer({ server });
+process.env.BRIDGE_URL_KANON = process.env.BRIDGE_URL_YUMU = 'ws://127.0.0.1:' + port;
+process.env.BRIDGE_OUTPUT_DIR = testDataDir;
+bridge.on('connection', socket => socket.on('message', data => {
+  const event = JSON.parse(data.toString());
+  if (event.post_type !== 'message') return;
+  bridgeCommands.push(event.raw_message);
+  socket.send(JSON.stringify({ action: 'send_group_msg', echo: 'fixture', params: {
+    message: [{ type: 'text', data: { text: 'fixture recent score' } }],
+  } }));
+  socket.send(JSON.stringify({ post_type: 'meta_event', meta_event_type: 'wuxin_bridge',
+    sub_type: 'command_complete', wuxin_request_id: event.wuxin_request_id }));
+}));
 
 try {
   const { ensureStore, readDb, updateDb } = await import('../server/store.ts');
@@ -212,7 +238,28 @@ try {
   }
 
   console.log('PASS: processIncoming defaults to model-first V2 and exposes the complete two-tool decision trace');
+
+  const { executeToolCall } = await import('../server/bots/executor.ts');
+  const query = (name, args) => executeToolCall({
+    id: name, type: 'function', function: { name, arguments: JSON.stringify(args) },
+  }, { db: readDb(), userId: '10001', groupId: '770099',
+    event: { type: 'group', groupId: '770099', userId: '10001', text: '上次提到 BP1，这次要别的。', atTargets: [] } });
+  const range = await query('osu_get_best_scores', { bp_start: 12, bp_end: 14 });
+  assert.ok(range.ok, range.content);
+  assert.deepEqual(limits, ['14']);
+  assert.equal(range.metadata.args.bp_start, 12);
+  const invalid = await query('osu_get_recent_score', { bot: 'lazybot' });
+  assert.equal(invalid.ok, false);
+  assert.deepEqual(bridgeCommands, []);
+  const recent = await query('osu_get_recent_score', { bot: 'kanon' });
+  assert.ok(recent.ok, recent.content);
+  assert.deepEqual(bridgeCommands, ['!re AgentFixture']);
+  assert.equal(recent.metadata.dataSource, 'kanon');
+  assert.ok(recent.content.includes('Kanon') && recent.content.includes('fixture recent score'));
+  console.log('PASS structured BP range, unsupported selector rejection and Kanon recent source');
 } finally {
+  for (const socket of bridge.clients) socket.terminate();
+  bridge.close();
   await new Promise((resolve) => server.close(resolve));
   if (!verifyProductionDbUnchanged(productionBefore)) {
     console.error('FAIL: production DB changed during isolated Agent Runtime V2 process test');

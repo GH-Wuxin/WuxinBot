@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { detectScene, buildPippiPrompt } from '../server/bot/persona.ts';
-import { routeForText } from '../server/bot/kbRoute.ts';
+import { routeForText } from './kb-legacy-routing.ts';
 
 const event = (text) => ({ text, type: 'group', userId: '10001' });
 

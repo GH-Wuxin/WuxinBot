@@ -1,8 +1,9 @@
 // @ts-nocheck -- legacy runtime module; new typed modules remain checked by tsc.
 import { tokenSaving } from './bot/tokenSaving.js';
-import { DRAW_TOOL_NAME, buildPippiDrawCapability, pippiDrawEnabled, reservePippiDraw, type DrawReservation } from './bot/pippiDraw.js';
+import { DRAW_TOOL_NAME, buildPippiDrawCapability, reservePippiDraw, type DrawReservation } from './bot/pippiDraw.js';
 import { recordAssistantContext, messageAccount } from './messageFacts.js';
 import { buildIntrospectionTools, executeIntrospection, INTROSPECTION_TOOL_NAMES } from './bot/introspection.js';
+import { conversationReferenceTools } from './bot/referenceTools.js';
 import { sourceSender, sourceDetails, messageTrigger, type SourceStep } from './messageProvenance.js';
 import { socialCoordinator } from './bot/social/coordinator.js';
 import { chatAdmissionReason, replyLimitReason, conversationContext } from './bot/social/policy.js';
@@ -13,16 +14,12 @@ import { generatePippiNotice, sendOptionalNotice } from './bot/notice.js';
 import { createReplyProgress, shouldUseReplyProgress, stagedReplySegments, completeWithReplyProgress } from './bot/replyProgress.js';
 import { withLlmTurnPolicy, assertLlmTurnActive, llmWorkAllowed, LlmDisabledError } from './llmPolicy.js';
 import { defaultPrompt, readDb, updateDb, nowIso } from './store.js';
-import { mergeLlmUsage } from './usage.js';
 import {
   normalizeMessage,
   extractImageInputs,
   extractAtTargets,
   extractReplyMessageId,
   mentionsBot,
-  hasVisualPlaceholder,
-  asksToInspectVisual,
-  looksLikeVisualFollowup,
   cardPlaceholder
 } from './bot/cleaning.js';
 import {
@@ -67,13 +64,9 @@ import {
   sendReplySegments,
   isDirectBotMention,
   replyToCurrentMessageOptions,
-  isWeirdReply,
-  rewriteNormalReply,
   sendForwardText,
-  normalReplyRewriteSkipReason
 } from './bot/reply.js';
-import { buildRewriteEntry, recordRewriteTelemetry } from './bot/rewriteTelemetry.js';
-import { recordMemoryObservation, maybeUpdateMemoryProfile, maybeRecordImageMemorySummary, updateMemoryProfile, commitMemoryProfileResult, maybeSweepDueMemoryProfiles } from './bot/memory.js';
+import { recordMemoryObservation, scheduleMemoryWork } from './bot/memory.js';
 import { getGroupProfile, updateGroupProfile, clearGroupProfile, incrementGroupProfilePending, hasGroupProfileContent } from './bot/groupProfile.js';
 import { getRelationshipProfile, updateRelationshipProfile, clearRelationshipProfile, incrementPairPending } from './bot/relationshipProfile.js';
 import { processTrustSignal, evaluateTrustScores, isTrustedMember } from './bot/trust.js';
@@ -94,18 +87,9 @@ import { activeModelName, activateModelProfile, activeProviderLabel } from './mo
 import { handleOsuCommand } from './osu/commands.js';
 import { OSU_SEARCH_TOOL, OSU_READ_TOOL, buildOsuSearchTools, executeOsuSearchTool, isOsuSearchAvailable } from './osu/search.js';
 import { readPippiSelf, SELF_PROPOSAL_GUIDANCE, type SelfEvidence } from './bot/social/self.js';
-import { loadRegistry, buildBotToolSchemas, enabledBots, findBot } from './bots/registry.js';
-import {
-  detectRequiredOsuTool,
-  detectNamedBotRequest,
-  detectBpTypeAnalysisIntent,
-  extractBpTypeUsername,
-  hasFallbackRecommendIntent,
-  looksLikeRecommendationReply,
-} from './bots/intent.js';
-import { validateOperation, looksLikeToolCallMarkup } from './bots/guard.js';
-import { RECENT_BOT_SELECTOR_IDS } from './bots/capabilityCatalog.js';
-import { executeToolCall, runToolLoop, mergeToolLoopResults, tryResolveBotResponse } from './bots/executor.js';
+import { loadRegistry, buildBotToolSchemas, enabledBots } from './bots/registry.js';
+import { looksLikeToolCallMarkup } from './bots/guard.js';
+import { executeToolCall, runToolLoop, tryResolveBotResponse } from './bots/executor.js';
 import {
   agentRuntimeModeFor,
   rewriteLegacyToolReferencesForV2,
@@ -115,18 +99,16 @@ import {
   persistedInboundDuplicate
 } from './bot/queue.js';
 import {
-  looksLikeExternalBotSender,
+  isKnownExternalBot,
   extractAtQq,
   escapeRegExp,
   stripAtQq,
   parseTargetAndRest,
-  llmContentFilter,
   getGroup,
   getUserPolicy,
   recentGroupMessages,
   ownerPrivateMessages,
   limitMessagesByCharBudget,
-  shouldUseRecentVisionImage
 } from './bot/gate.js';
 import { handleOwnerCommand } from './bot/ownerCommands.js';
 import { matchQuickCommand, handleQuickCommand } from './bot/quickRouter.js';
@@ -173,6 +155,7 @@ import {
   recordStickerReplyCapabilityWarning,
   replyTargetMetadata,
   resolveConversationVisionImages,
+  recentImageToolForTurn,
   toolImageToCq,
   toolImageToMediaInput,
   allowedByOsuCommandOnlyMode,
@@ -282,7 +265,7 @@ async function processIncomingInner(event, sendMessage = undefined) {
   // into normal chat and be answered by the model.
   const isWuxinCommandText = /^\/w(uxin)?(?:\s|$)/i.test(event.text);
   const group = event.type === 'group' ? getGroup(db, event.groupId) : null;
-  const detectedQuickMatch = detectBpTypeAnalysisIntent(event.text) ? null : matchQuickCommand(event);
+  const detectedQuickMatch = matchQuickCommand(event);
 
   // Random images are an independent module. Run this before the osu-only
   // text router can return, so a group may keep spontaneous images enabled
@@ -309,8 +292,8 @@ async function processIncomingInner(event, sendMessage = undefined) {
     return { replied: false, reason: '本群为仅 osu! 指令模式，忽略非 osu! 内容' };
   }
 
-  if (event.type === 'group' && looksLikeExternalBotSender(event, settings) && !isGroupOwner) {
-    const reason = '忽略疑似其他机器人账号的消息';
+  if (event.type === 'group' && isKnownExternalBot(event, settings) && !isGroupOwner) {
+    const reason = '忽略已登记的其他机器人账号的消息';
     updateDb((draft) => {
       draft.messages.push({
         id: crypto.randomUUID(),
@@ -394,14 +377,11 @@ async function processIncomingInner(event, sendMessage = undefined) {
   const decision = socialCandidate
     ? { shouldReply: false, reason: '等待同群协调与语义评估' }
     : { shouldReply: !boundary && event.socialDirect, reason: boundary || '明确请求', inContext: userPolicy.policy !== 'blocked' };
-  decision.visualLimitation = !socialCandidate && event.type === 'group' && decision.shouldReply
-    && asksToInspectVisual(event.text) && !modelSupportsVision(db) && !pippiDrawEnabled(db, event);
   traceEvent('GATE', 'reply_gate_decided', {
     status: decision.shouldReply ? 'reply' : 'silent',
     shouldReply: Boolean(decision.shouldReply),
     reason: decision.reason,
     inContext: decision.inContext !== false,
-    visualLimitation: Boolean(decision.visualLimitation),
     mentioned,
     replyToCurrentMessage: Boolean(event.replyToCurrentMessage),
     atTargets: event?.atTargets || [],
@@ -424,6 +404,7 @@ async function processIncomingInner(event, sendMessage = undefined) {
 
   {
     let persistedDuplicate = false;
+    let memoryTicket = null;
     updateDb((draft) => {
       if (persistedInboundDuplicate(draft, event)) {
         persistedDuplicate = true;
@@ -447,6 +428,7 @@ async function processIncomingInner(event, sendMessage = undefined) {
         inContext: decision.inContext !== false,
         createdAt: nowIso()
       });
+      memoryTicket = recordMemoryObservation(draft, event, userPolicy, draft.messages.at(-1));
       draft.decisions.push({
         id: crypto.randomUUID(),
         requestId: currentRequestTraceId(),
@@ -462,17 +444,7 @@ async function processIncomingInner(event, sendMessage = undefined) {
       return { replied: false, reason: '忽略已持久化的重复 OneBot message_id', duplicate: true };
     }
 
-    const memoryRecord = recordMemoryObservation(event, userPolicy);
-    if (llmWorkAllowed(db)) {
-      if (memoryRecord.shouldUpdate) {
-        void runBackgroundTask('memory.profile', () => maybeUpdateMemoryProfile(event));
-      } else {
-        maybeSweepDueMemoryProfiles(event);
-      }
-      if (event.images?.length) {
-        void runBackgroundTask('memory.image-summary', () => maybeRecordImageMemorySummary(event, userPolicy));
-      }
-    }
+    scheduleMemoryWork(memoryTicket);
 
     // Group profile auto-update: increment pending counter, trigger if threshold reached
     if (event.type === 'group' && event.groupId && event.groupId !== 'private') {
@@ -579,7 +551,7 @@ async function processIncomingInner(event, sendMessage = undefined) {
     merged.socialAction = action;
     merged.socialContextIds ||= socialTurnTimeline(readDb(), merged).map(m => m.messageId);
     const output = await generateConversationReply(merged, sendMessage, { shouldReply: true, reason: !assessment && merged.socialAssessmentDiagnostic ? '继续明确请求' : reason,
-      socialReady: socialCandidate, combinedSocial, visualLimitation: decision.visualLimitation });
+      socialReady: socialCandidate, combinedSocial });
     if(reflection&&!isReplyProcessAborted()&&!('pippiDrawHandled' in output && output.pippiDrawHandled)) {
       queueSocialReflection(reflection,{action:merged.socialAction||action,replied:Boolean(output.replied)});
     }
@@ -598,7 +570,7 @@ async function processIncomingInner(event, sendMessage = undefined) {
 }
 
 async function generateConversationReply(event, sendMessage, decision) {
-  const replySources: SourceStep[] = [{module:'conversation',operation:decision.visualLimitation?'visual_limitation':'generate_reply'}];
+  const replySources: SourceStep[] = [{module:'conversation', operation:'generate_reply'}];
   const send = sendMessage;
   const conversationSend = send ? async (...args) => {
     if (!llmWorkAllowed(readDb())) throw new LlmDisabledError();
@@ -655,14 +627,6 @@ async function generateConversationReply(event, sendMessage, decision) {
     return { replied: true, text, segments: [text], reason: kind };
   };
   try {
-    if (decision.visualLimitation) {
-      const db = readDb();
-      const drawStatus = buildPippiDrawCapability(db, event);
-      const visionFacts = modelSupportsVision(db)
-        ? '本轮没有收到可读的图片或媒体内容。用户可重新发送或描述内容。'
-        : '当前模型无法读取图片和表情包。用户可用文字描述。';
-      return await respondToStatus('visual_limitation', drawStatus && !drawStatus.tool ? visionFacts + '\n' + drawStatus.prompt : visionFacts);
-    }
     // Confirmed sends are already visible. Only an explicit inspect_message
     // request for unfinished semantic detail waits on that specific observation.
     const liveDb = readDb();
@@ -670,7 +634,11 @@ async function generateConversationReply(event, sendMessage, decision) {
     const liveGroup = getGroup(liveDb, event.groupId) || { groupId: event.groupId, name: '私聊' };
     const liveUserPolicy = getUserPolicy(liveDb, event.groupId, event.userId);
     const savingMode = tokenSaving(liveDb);
-    const messages = buildPrompt(liveDb, liveGroup, event, liveUserPolicy);
+    const agentRuntimeMode = agentRuntimeModeFor(liveDb);
+    const modelFirstRuntime = agentRuntimeMode === 'model_first';
+    const messages = buildPrompt(liveDb, liveGroup, event, liveUserPolicy, {
+      formatBuiltin: modelFirstRuntime ? rewriteLegacyToolReferencesForV2 : undefined,
+    });
     const combined = decision.combinedSocial ? prepareCombinedSocialTurn(event) : null;
     const socialExpressionContext = messages[0]?.content;
     traceEvent('PROMPT', 'prompt_built', {
@@ -684,75 +652,8 @@ async function generateConversationReply(event, sendMessage, decision) {
     if (event.socialAction === 'react') responseOptions.maxTokens = Math.min(responseOptions.maxTokens || 250, 250);
     const turnId = String(event.messageId || crypto.randomUUID());
     const reasoningRouter = createShadowReasoningRouter(undefined, undefined, tokenSaving(liveDb) ? 'low' : 'max');
-    let osuDataIntent = savingMode ? null : detectRequiredOsuTool(event.text);
-    // BP 谱面类型/组成问题（含显式点名 osu_oracle）必须走确定性 bp_type 路由，
-    // 不允许 LLM 用上下文旧数据编造比例。
-    if (!savingMode && detectBpTypeAnalysisIntent(event.text)) {
-      const bpTypeUsername = extractBpTypeUsername(event.text);
-      osuDataIntent = {
-        toolName: 'query_osu',
-        args: {
-          capability: 'bp_type',
-          ...(bpTypeUsername ? { username: bpTypeUsername } : {}),
-        },
-      };
-    }
-    const registryHere = loadRegistry(liveDb);
-    const namedBotRequest = savingMode ? null : detectNamedBotRequest(event.text, registryHere.bots || []);
-    traceEvent('ROUTER', 'conversation_route_resolved', {
-      osuCapability: osuDataIntent?.args?.capability || '',
-      namedBotId: namedBotRequest?.botId || '',
-    });
-    let namedBotDowngrade = '';
-
-    // If the user explicitly named a bot (猫猫/雨沐/etc.) AND asked for recent
-    // data with a truly-supported selector, carry the bot choice into the
-    // required tool. Only yumu/kanon are distinct recent selectors in
-    // executeInternalBotCommand (yumu → !r, kanon → !re); hydrant/lazybot are
-    // NOT supported selectors and must degrade explicitly instead of being
-    // silently mapped to the yumu compatibility bridge.
-    if (osuDataIntent && namedBotRequest) {
-      if (
-        osuDataIntent.args.capability === 'recent' &&
-        (RECENT_BOT_SELECTOR_IDS as readonly string[]).includes(namedBotRequest.botId)
-      ) {
-        osuDataIntent.args.bot = namedBotRequest.botId;
-      } else {
-        // Named-bot constraint on a capability/value that does not have a real
-        // executor selection must never be dropped silently. Keep the internal
-        // result but tell the user explicitly that the requested bot selection
-        // was degraded.
-        const capabilityLabels: Record<string, string> = {
-          bp: 'BP 查询',
-          bp_type: 'BP 类型分析',
-          info: '玩家信息',
-          profile: '玩家资料',
-          ppplus: 'PP+ 分析',
-          skill: '技能分析',
-          recent: '最近成绩',
-          recommend: '谱面推荐',
-        };
-        const capabilityLabel = capabilityLabels[osuDataIntent.args.capability] || 'osu 数据查询';
-        namedBotDowngrade = `「${namedBotRequest.botName}」不能执行本次${capabilityLabel}，本轮改由 Wuxin 的内部查询处理。回复时说明实际的查询来源。`;
-      }
-    }
-
-    if (namedBotDowngrade && messages[0]?.role === 'system') messages[0].content += '\n\n' + namedBotDowngrade;
-
-    // ── Named-bot invocation guard ──
-    // User explicitly names a bot to do something (用猫猫查…、调用LazyBot). Without
-    // a real Harness adapter we must NOT impersonate the bot via query_osu and must
-    // NOT run a web search. Reply honestly exactly once.
-    if (namedBotRequest && !osuDataIntent) {
-      return await respondToStatus('named_bot_no_adapter',
-        `当前无法调用用户点名的 Bot（${namedBotRequest.botName}）。内部 osu! 功能可另行查询，当前未执行查询。`);
-    }
-
-    // Natural replies decide an optional sticker only in their final model
-    // output. Data queries and named-bot routes keep their
-    // existing delivery semantics and do not pay for a sticker envelope.
     const stickerCapability = resolveStickerReplyCapability({
-      eligible: !osuDataIntent && !namedBotRequest,
+      eligible: true,
       deliveryMode: stickerDeliveryConfig(liveDb).mode,
       ...(savingMode ? { buildInstruction: buildSavingStickerReplyInstruction } : {}),
     });
@@ -762,27 +663,34 @@ async function generateConversationReply(event, sendMessage, decision) {
     const stickerReplyEnabled = stickerCapability.enabled;
     const stickerReplyInstruction = stickerCapability.instruction;
 
-    const agentRuntimeMode = agentRuntimeModeFor(liveDb);
-    const modelFirstRuntime = agentRuntimeMode === 'model_first';
     const registryForTurn = loadRegistry(liveDb);
     const hasEnabledBots = enabledBots(registryForTurn).length > 0;
     const botTools = !savingMode && hasEnabledBots
       ? buildBotToolSchemas(registryForTurn, { surface: modelFirstRuntime ? 'v2' : 'legacy' })
       : [];
+    const filterPrompt = liveDb.settings.personaModulePrompts?.recommendation_filter;
+    if (filterPrompt) {
+      const recommendation = botTools.find(tool => tool.function.name === (modelFirstRuntime ? 'osu_recommend_beatmaps' : 'query_osu'));
+      if (recommendation) recommendation.function.description +=
+        '\n推图补充要求（仅用于理解偏好，仍按工具定义传入 filters）\n' + filterPrompt;
+    }
     // 第二层：发图工具。只在 V2 运行时提供，第一层整批结束后由执行器切换。
     const imageTools = !savingMode && modelFirstRuntime && hasEnabledBots
       ? buildBotToolSchemas(registryForTurn, { surface: 'v2', phase: 'image' })
       : [];
     const osuSearchEnabled = !savingMode && isOsuSearchAvailable(liveDb);
-    // Only the active, ordinary chat turn gets this capability; explicit osu
-    // data routes retain their existing required-evidence/command behavior.
-    const draw = !osuDataIntent && !namedBotRequest ? buildPippiDrawCapability(liveDb, event) : null;
+    const draw = buildPippiDrawCapability(liveDb, event);
     const drawTool = sendMessage ? draw?.tool : undefined;
     if (draw && (drawTool || !draw.tool)) {
       if (drawTool) responseOptions.maxTokens = Math.max(responseOptions.maxTokens || 0, 4096);
       if (messages[0]?.role === 'system') messages[0].content += '\n\n' + draw.prompt;
     }
+    const visionImages = resolveConversationVisionImages(liveDb, event);
+    const recentImage = recentImageToolForTurn(liveDb, event);
+    const references = savingMode ? [] : conversationReferenceTools(liveDb, event);
     const toolsForTurn = [
+      ...references.map(reference => reference.tool),
+      ...(recentImage ? [recentImage.tool] : []),
       ...(drawTool ? [drawTool] : []),
       ...botTools,
       ...(osuSearchEnabled ? buildOsuSearchTools() : []),
@@ -792,7 +700,6 @@ async function generateConversationReply(event, sendMessage, decision) {
     traceEvent('ROUTER', 'execution_path_selected', {
       route: useTools ? 'tool_loop' : 'direct_model',
       enabledToolNames: toolsForTurn.map((tool) => tool?.function?.name).filter(Boolean),
-      requiredOsuCapability: osuDataIntent?.args?.capability || '',
       agentRuntimeMode,
     });
 
@@ -843,20 +750,6 @@ async function generateConversationReply(event, sendMessage, decision) {
       }, Number(liveDb.settings.waitUpNoticeDelayMs || 25000));
     }
 
-    // If user asks to look at images but none attached, attach only the most
-    // recent relevant image. This keeps vision on-demand and avoids paying for
-    // every image posted in an active group.
-    let visionImages = resolveConversationVisionImages(liveDb, event);
-
-    // ── osu! data intent with no tools available ──
-    // osuDataIntent is computed above (before search interception). If the user
-    // is clearly asking for osu! data but no bots are enabled, fail explicitly
-    // instead of falling through to the LLM with no tool access.
-    if (osuDataIntent && !hasEnabledBots) {
-      stopStatusNotices();
-      return await respondToStatus('osu_intent_no_bots', '当前没有已启用的 osu! 查询工具，本次未执行查询。', 'service_down');
-    }
-
     // ── Bot harness tool loop ──
     let ai;
     let toolImages = [];
@@ -868,49 +761,14 @@ async function generateConversationReply(event, sendMessage, decision) {
     let modelStickerDebugSession: StickerDebugSession | null = null;
     let modelStickerSelectionValid = false;
     let modelStickerHistory = null;
-    let requiredToolLed = false;
-    let evidenceProtectedTurn = false;
+    let usedTool = false;
     if (useTools) {
-      const registry = registryForTurn;
       const tools = toolsForTurn;
-      // ── Deterministic osu! data routing ──
-      // When the user's intent is an unambiguous data lookup, we execute the
-      // tool before the LLM sees the context. This prevents context poisoning
-      // where repeated queries cause the model to skip tool calls.
-      let requiredTool: { toolName: string; args: Record<string, unknown> } | undefined;
-      let evidenceRequirement: { toolName: string; args: Record<string, unknown> } | undefined;
-      if (osuDataIntent) {
-        const internalBotsEnabled = enabledBots(registry).some((b) => b.channel === 'internal');
-        const opValid = validateOperation({
-          type: 'query_osu',
-          params: osuDataIntent.args,
-        });
-        if (internalBotsEnabled && opValid.ok) {
-          if (modelFirstRuntime) evidenceRequirement = osuDataIntent;
-          else requiredTool = osuDataIntent;
-        } else {
-          stopStatusNotices();
-          const facts = internalBotsEnabled ? '本轮请求未通过 osu! 查询参数校验，未执行。' : '内部 osu! 查询功能未启用，本轮未执行。';
-          return await respondToStatus('osu_query_unavailable', facts, 'service_down');
-        }
-      }
-
-      // P1B conditional tool-guidance injection. The deterministic required
-      // tool path is the only runtime state that narrows the exposed
-      // capability set for this turn; otherwise the unified query_osu tool
-      // exposes the full callable catalog and guidance stays full.
-      const requiredCapability = requiredTool?.toolName === 'query_osu' && requiredTool.args?.capability
-        ? String(requiredTool.args.capability)
-        : null;
       if (messages[0]?.role === 'system') {
-        if (modelFirstRuntime) {
-          messages[0].content = rewriteLegacyToolReferencesForV2(messages[0].content);
-        }
         const guidance = conversationGuidance({
           modelFirstRuntime,
           osuSearchEnabled,
           hasBotTools: botTools.length > 0,
-          requiredCapability,
         });
         if (guidance) messages[0].content += '\n\n' + guidance;
       }
@@ -931,6 +789,7 @@ async function generateConversationReply(event, sendMessage, decision) {
         const progressTool = progress?.toolStarted(String(toolCall?.function?.name || ''));
         let succeeded = false;
         const finishTool = result => {
+          usedTool = true;
           succeeded = Boolean(result?.ok);
           // Tool-provided reference images are for the model's next turn, not
           // for QQ delivery. Self-appearance uses this to look at its own art
@@ -955,6 +814,11 @@ async function generateConversationReply(event, sendMessage, decision) {
           return result;
         };
         try {
+          const reference = references.find(item => item.tool.function.name === toolCall?.function?.name);
+          if (reference) return finishTool(reference.execute(readDb(), toolCall));
+          if (recentImage && toolCall?.function?.name === recentImage.tool.function.name) {
+            return finishTool(recentImage.execute(readDb(), toolCall.id));
+          }
           if (INTROSPECTION_TOOL_NAMES.includes(toolCall?.function?.name)) {
             return finishTool(await executeIntrospection(readDb(), event, toolCall, { canSee: modelSupportsVision(liveDb) }));
           }
@@ -985,7 +849,7 @@ async function generateConversationReply(event, sendMessage, decision) {
         toolLoopProvider = String(result?.provider || toolLoopProvider || '');
         return result;
       };
-      const loopOptions = {
+      const toolResult = await runToolLoop(harnessChat, {
         db: liveDb,
         messages,
         tools,
@@ -1001,11 +865,6 @@ async function generateConversationReply(event, sendMessage, decision) {
         maxTokens: responseOptions.maxTokens,
         model: responseOptions.overrideModel,
         label: 'Bot Harness',
-        requiredTool,
-        evidenceRequirement,
-        // 自然聊天不回显工具原文：数据只供 LLM 参考并自然融入回答。
-        // 显式指令（/w info、!p 等）走独立通道，不受此开关影响。
-        deliverDirectContent: requiredTool?.args.capability === 'recommend',
         continueAfterDirectPayload: modelFirstRuntime,
         deduplicateToolCalls: modelFirstRuntime,
         structuredToolResults: modelFirstRuntime,
@@ -1017,37 +876,7 @@ async function generateConversationReply(event, sendMessage, decision) {
         turnId,
         reasoningRouter,
         executeToolCallFn: executeConversationTool,
-      };
-      // One user message is one shared tool budget, even when the
-      // recommendation hard guard below runs a second runToolLoop.
-      let turnToolCallsMade = 0;
-      let toolResult = await runToolLoop(harnessChat, {
-        ...loopOptions,
-        toolCallsExecutedBeforeLoop: turnToolCallsMade,
       });
-      evidenceProtectedTurn = Boolean(evidenceRequirement);
-      requiredToolLed = Boolean(requiredTool || toolResult.evidenceFallbackExecuted);
-      turnToolCallsMade = Number(toolResult.toolCallsMadeThisTurn ?? toolResult.toolCallsMade) || 0;
-
-      // Hard guard: when the user clearly asked for recommendations but the
-      // model answered WITHOUT ever running the recommend tool, any map names
-      // in the reply are improvising. Re-run the loop with the deterministic
-      // tool forced so the final answer is data-backed.
-      const fallbackRecommendIntent = !drawOutcome && !requiredTool && hasFallbackRecommendIntent(event.text);
-      if (
-        fallbackRecommendIntent &&
-        !toolResult.recommendToolCalled &&
-        looksLikeRecommendationReply(toolResult.text)
-      ) {
-        toolResult = mergeToolLoopResults(toolResult, await runToolLoop(harnessChat, {
-          ...loopOptions,
-          toolCallsExecutedBeforeLoop: turnToolCallsMade,
-          requiredTool: { toolName: 'query_osu', args: { capability: 'recommend' } },
-          deliverDirectContent: true,
-        }));
-        turnToolCallsMade = Number(toolResult.toolCallsMadeThisTurn ?? toolResult.toolCallsMade) || 0;
-      }
-
       ai = {
         text: toolResult.text,
         usage: toolResult.usage,
@@ -1085,20 +914,15 @@ async function generateConversationReply(event, sendMessage, decision) {
       }
       if (toolResult.notice) {
         const { kind, facts } = toolResult.notice;
-        const contextualFacts = [namedBotDowngrade, facts].filter(Boolean).join('\n');
         if (!toolDirectContent && !toolImages.length && !toolDeliverImages.length) {
           progress?.stop();
           stopStatusNotices();
-          return await respondToStatus(kind, contextualFacts);
+          return await respondToStatus(kind, facts);
         }
-        ai.text = await generatePippiNotice(readDb(), { kind, facts: contextualFacts, context: event.text });
+        ai.text = await generatePippiNotice(readDb(), { kind, facts, context: event.text });
       }
     } else {
-      // Phase 2 v1 context dependency: prior context is a precondition only;
-      // HIGH is triggered solely by existing deterministic signals.
-      const hasPriorContext = messages.filter((m) => m.role !== 'system').length > 1;
-      const contextDependent = hasPriorContext
-        && (event.socialEngagement === 'continuation' || shouldUseRecentVisionImage(liveDb, event));
+      const contextDependent = event.socialEngagement === 'continuation' || Boolean(event.replyMessageId);
       const convInput = reasoningInput('conversation', { contextDependent });
       let convTurn = emptyTurnState();
       const convDecision = savingMode
@@ -1180,41 +1004,9 @@ async function generateConversationReply(event, sendMessage, decision) {
     let replyText = sanitizeReply(ai.text, liveDb.settings);
     const imageCqCodes = [...toolImages, ...toolDeliverImages].map(toolImageToCq).filter(Boolean);
     const hasDirectToolDelivery = Boolean(toolDirectContent || imageCqCodes.length > 0);
-    // V2 delegates conversational meaning to the model. The legacy path only
-    // corrects a reply that denies its own @/reply target; style and length are
-    // never classified or rewritten by that path.
-    const rewriteEligible = !decision.socialReady && isWeirdReply(replyText);
-    const rewriteSkipReason = normalReplyRewriteSkipReason({
-      rewriteEligible,
-      toolEvidenceProtected: requiredToolLed || evidenceProtectedTurn,
-      hasDirectToolDelivery,
-      longForm: Boolean(responseOptions.longForm),
-    });
-    if (rewriteEligible && rewriteSkipReason) {
-      void recordRewriteTelemetry(liveDb, buildRewriteEntry({
-        event,
-        turnId,
-        eligible: true,
-        invoked: false,
-        skipReason: rewriteSkipReason,
-        provider: ai.provider,
-        model: ai.model,
-        usageAvailable: false,
-        latencyMs: null,
-        result: 'SKIPPED',
-        originalText: replyText,
-        rewrittenText: replyText,
-      }));
-    }
-    if (hasDirectToolDelivery) {
-      replyText = compactDirectToolLead(replyText, toolDirectContent);
-    } else if (!responseOptions.longForm && rewriteEligible && !rewriteSkipReason) {
-      const rewrite = await rewriteNormalReply(liveDb, replyText, event, { reasoningRouter, turnId });
-      replyText = sanitizeReply(rewrite.text, liveDb.settings);
-      ai.usage = mergeLlmUsage(ai.usage, rewrite.usage);
-    }
+    if (hasDirectToolDelivery) replyText = compactDirectToolLead(replyText, toolDirectContent);
     if (!replyText && !hasDirectToolDelivery && !imageOnlySticker && !stickerExplicitRequest) {
-      if (requiredToolLed) {
+      if (usedTool) {
         replyText = await generatePippiNotice(readDb(), {
           kind: 'query_result_unavailable', facts: '本次查询没有得到可交付的结果。', context: event.text,
         });
@@ -1227,7 +1019,7 @@ async function generateConversationReply(event, sendMessage, decision) {
     if (decision.socialReady) {
       const checked = await revalidateSocialReply(event, replyText || `[图片反应：${stickerDecisionId || ''}]`, {
         expressionPrompt: socialExpressionContext,
-        protectedOutput: Boolean(hasDirectToolDelivery || requiredToolLed || evidenceProtectedTurn || stickerDecisionId || imageOnlySticker),
+        protectedOutput: Boolean(hasDirectToolDelivery || usedTool || stickerDecisionId || imageOnlySticker),
       });
       if (checked === null) return { replied: false, reason: 'V2 发送前判断已取消过时回复' };
       if (replyText) replyText = sanitizeReply(checked, liveDb.settings);

@@ -14,7 +14,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { readDb, lastDbReadFailureAtMs } from '../store.js';
-import { routeForText, isCommandLike } from './kbRoute.js';
 import { routeCollections } from './kbPrompt.js';
 import { canViewCommand, resolveSummaryAudience, type CommandVisibility, type KnowledgeDocumentKind } from './commands/index.js';
 import {
@@ -436,7 +435,7 @@ function sanitizeQueryText(value: string): string {
 function isPureCommandOrMedia(content: string): boolean {
   const value = String(content || '').trim();
   if (!value) return true;
-  if (isCommandLike(value)) return true;
+  if (value.startsWith('/') || value.startsWith('!') || value.startsWith('！') || value.startsWith('~')) return true;
   if (/^\[(?:图片|表情包?|视频|语音|文件|动画表情)[^\]]*\]$/.test(value)) return true;
   return false;
 }
@@ -567,7 +566,7 @@ function logKbUsage(meta: Record<string, unknown>): void {
   console.log('[kb] ' + JSON.stringify(meta));
 }
 
-export function retrieveKnowledgeForPrompt(input: KbRuntimeInput): KbRetrievalResult {
+export function retrieveKnowledgeForPrompt(input: KbRuntimeInput, route: KbRoute): KbRetrievalResult {
   const started = Date.now();
   const scene = String(input.scene || 'casual');
   if (scene === 'osu_analysis') {
@@ -585,7 +584,6 @@ export function retrieveKnowledgeForPrompt(input: KbRuntimeInput): KbRetrievalRe
     groupId: input.groupId,
     messageType: input.messageType,
   });
-  const route: KbRoute = routeForText(scene, input.text || '');
   if (!decision.enabled) {
     return { route, decision, blocks: [], dropped: [], elapsedMs: 0 };
   }

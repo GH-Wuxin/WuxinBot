@@ -43,7 +43,6 @@ export interface ReplyDecision {
   shouldReply: boolean;
   reason: string;
   inContext?: boolean;
-  visualLimitation?: boolean;
 }
 
 // ── Database (data/db.json shape) ──

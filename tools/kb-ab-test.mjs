@@ -97,8 +97,8 @@ console.log(`[kb-ab] built ${buildReport.docCounts.wuxin_self}/${buildReport.doc
 
 const {
   resetKbForTests,
-  retrieveKnowledgeForPrompt,
 } = await import('../server/bot/knowledgeBase.ts');
+const { retrieveKnowledgeForPrompt } = await import('./kb-legacy-routing.ts');
 const { ensureStore, updateDb, readDb } = await import('../server/store.ts');
 const { buildPrompt } = await import('../server/bot/prompt.ts');
 const { detectScene } = await import('../server/bot/persona.ts');

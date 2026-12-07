@@ -27,7 +27,7 @@ if (build.status !== 0) {
 }
 
 const { kbRawSearch } = await import('../server/bot/knowledgeBase.ts');
-const { routeForText } = await import('../server/bot/kbRoute.ts');
+const { routeForText } = await import('./kb-legacy-routing.ts');
 const { routeCollections } = await import('../server/bot/kbPrompt.ts');
 const scenarios = JSON.parse(fs.readFileSync(path.join(root, 'tools', 'kb-scenarios.json'), 'utf8'));
 const selected = scenarios.filter((s) => !ids.length || ids.includes(s.id));

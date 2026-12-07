@@ -17,6 +17,19 @@ export function scoreCommandExample(command = '!score'): string {
   return `${command} 3648544 +HDDA`;
 }
 
+/** Decode the same two-character osu! Mod codes for QQ commands and score cards. */
+export function parseScoreMods(value: string): string[] {
+  const raw = value.trim().toUpperCase();
+  if (!/^(?:[A-Z0-9]{2})+$/.test(raw)) {
+    throw new Error('Mod 格式无效，请在指令末尾使用 +HDDA、+DC 或 +NM 这样的写法。');
+  }
+  const mods = [...new Set(raw.match(/.{2}/g)!)];
+  if (mods.includes('NM') && mods.length > 1) {
+    throw new Error('NM 表示无 Mod，不能与其他 Mod 一起筛选。');
+  }
+  return mods;
+}
+
 /** Parse the score forms shared by !score, !s and /score before resolving a player. */
 export function parseScoreArgs(args: string, command = '!score'): ParsedScoreArgs {
   const usage = `用法：${scoreCommandSyntax(command)}，例如 ${scoreCommandExample(command)}。${SCORE_ARGUMENT_HELP}`;
@@ -26,15 +39,10 @@ export function parseScoreArgs(args: string, command = '!score'): ParsedScoreArg
 
   const plus = value.indexOf('+');
   if (plus >= 0) {
-    const rawMods = value.slice(plus + 1).trim().toUpperCase();
-    // Accept concatenated acronyms, including lazer mods and mania key mods.
-    // Keep unknown two-character acronyms for the upstream API to validate.
-    if (!/^(?:[A-Z0-9]{2})+$/.test(rawMods)) {
-      return { ...result, error: 'Mod 格式无效，请在指令末尾使用 +HDDA、+DC 或 +NM 这样的写法。' };
-    }
-    result.scoreMods = [...new Set(rawMods.match(/.{2}/g)!)];
-    if (result.scoreMods.includes('NM') && result.scoreMods.length > 1) {
-      return { ...result, error: 'NM 表示无 Mod，不能与其他 Mod 一起筛选。' };
+    try {
+      result.scoreMods = parseScoreMods(value.slice(plus + 1));
+    } catch (error) {
+      return { ...result, error: (error as Error).message };
     }
     value = value.slice(0, plus).trim();
   }

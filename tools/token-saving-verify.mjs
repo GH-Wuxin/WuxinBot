@@ -13,9 +13,9 @@ globalThis.fetch = (input, options) => {
   return nativeFetch(input, options);
 };
 let calls = [], status = 200, onRequest, responseText;
-const payload = { longTermUpdates: { summary: '经常交流 osu! 练习进展', preferences: '对练习建议感兴趣' }, preserveExisting: [], recentDynamicsUpdates: [], removeOrDowngrade: [],
+const payload = { updates:[{field:'summary', text:'经常交流 osu! 练习进展', ids:['0'], confidence:0.8, safe:true}], recent:[], remove:[],
   atmosphere: '轻松讨论', topics: '练习进展', humorStyle: '温和', pace: '平稳', boundaries: '尊重成员', botStrategy: '简短接话',
-  shouldSave: true, interactionStyle: '经常相互交流练习心得', commonTopics: 'osu! 练习', tone: '友好', confidence: 0.9 };
+  safe:true, shouldSave: true, interactionStyle: '经常相互交流练习心得', commonTopics: 'osu! 练习', tone: '友好', confidence: 0.9 };
 const server = http.createServer(async (req, res) => {
   let raw = ''; for await (const chunk of req) raw += chunk; const body = JSON.parse(raw); calls.push(body);
   if (onRequest) await onRequest();
@@ -43,8 +43,9 @@ const { createShadowReasoningRouter, reasoningInput, emptyTurnState } = await im
 store.ensureStore();
 const iso = () => new Date().toISOString();
 const memory = () => ({ userId: '10003', nickname: 'Fixture', enabled: true, importanceLevel: 2, profileMessageCount: 60, pendingCount: 60,
+  id:'scope', accountId:'10002', groupId:'20001', revision:0, pendingIds:[], profileMeta:{}, recentDynamics:[],
   summary: '', traits: '', preferences: '', behavior: '', speechStyle: '', lastProfileAttemptAt: '', lastProfiledAt: '',
-  samples: Array.from({ length: 30 }, (_, i) => ({ content: `我平时喜欢练习 osu! 的读图，第 ${i} 次交流`, type: 'text', usedForProfile: true, riskLevel: 'normal', createdAt: iso(), context: { groupId: '20001', nearby: [] } })) });
+  samples: Array.from({ length: 30 }, (_, i) => ({ id:'s'+i, field:'preferences', source:'self-disclosure', strength:'moderate', content: `我平时喜欢练习 osu! 的读图，第 ${i} 次交流`, type: 'text', usedForProfile: true, riskLevel: 'normal', createdAt: iso(), context: { groupId: '20001', nearby: [] } })) });
 function seed(extra = {}) {
   calls = []; status = 200; onRequest = undefined; responseText = undefined;
   store.updateDb(db => {
@@ -54,8 +55,8 @@ function seed(extra = {}) {
       llmProvider: 'openai-compatible', model: 'saving-fixture', osuClientId:'fixture-id', osuClientSecret:'fixture-secret', ...extra });
     db.socialV2 = state.emptySocialState(); state.normalizeSocialState(db); db.profileAutoAttempts = {};
     db.groups = [{ groupId: '20001', enabled: true, mode: 'natural', cooldownSec: 0, maxPerHour: 100 }]; db.users = [];
-    db.groupProfiles = []; db.relationshipProfiles = []; db.pendingPairCounts = {}; db.memories = [memory()];
-    db.messages = Array.from({ length: 40 }, (_, i) => ({ id: 'm' + i, sourceMessageId: 'm' + i, role: 'user', type: 'group', groupId: '20001',
+    db.groupProfiles = []; db.relationshipProfiles = []; db.pendingPairCounts = {}; db.memories = [{userId:'10003', enabled:true, profiles:[memory()]}];
+    db.messages = Array.from({ length: 40 }, (_, i) => ({ id: 'm' + i, sourceMessageId: 'm' + i, accountId:'10002', role: 'user', type: 'group', groupId: '20001',
       userId: i % 2 ? '10003' : '10004', content: `[CQ:at,qq=${i % 2 ? '10004' : '10003'}] 这次练习不错 ${i}`, createdAt: iso(), inContext: true }));
   });
 }
@@ -110,10 +111,10 @@ try {
     assert.equal(maybeSweepDueMemoryProfiles(event()).started, false);
   });
   await test('actual profile refresh still runs; automatic follow-up waits and manual refresh works', async () => {
-    seed(); onRequest = () => store.updateDb(db => { db.memories[0].pendingCount += 5; });
-    await maybeUpdateMemoryProfile(event()); assert.equal(calls.length, 1); assert.equal(store.readDb().memories[0].pendingCount, 5);
-    assert.ok(store.readDb().memories[0].lastProfileAttemptAt);
-    store.updateDb(db => { db.memories[0].pendingCount = 200; db.memories[0].profileMessageCount = 300; });
+    seed(); onRequest = () => store.updateDb(db => { db.memories[0].profiles[0].pendingCount += 5; });
+    await maybeUpdateMemoryProfile(event()); assert.equal(calls.length, 1); assert.equal(store.readDb().memories[0].profiles[0].pendingCount, 5);
+    assert.ok(store.readDb().memories[0].profiles[0].lastProfileAttemptAt);
+    store.updateDb(db => { db.memories[0].profiles[0].pendingCount = 200; db.memories[0].profiles[0].profileMessageCount = 300; });
     await maybeUpdateMemoryProfile(event()); assert.equal(calls.length, 1);
     await maybeUpdateMemoryProfile(event(), { force: true, bypassCircuit: true }); assert.equal(calls.length, 2);
     await maybeRecordImageMemorySummary({ ...event(), images: [{ url: 'https://example.invalid/image.jpg' }] }, {}); assert.equal(calls.length, 2);
@@ -199,10 +200,12 @@ try {
     seed();
     const { buildPrompt } = await import('../server/bot/prompt.ts');
     const db = structuredClone(store.readDb());
-    db.settings.personalityPrompt = 'NORMAL_PERSONALITY_SENTINEL';
+    db.settings.personalityPrompt = 'GLOBAL_PERSONALITY_SENTINEL';
+    db.settings.personaPromptSections = { coreIdentity: 'NORMAL_PERSONALITY_SENTINEL' };
     db.settings.personaModulePrompts = { conversation:'NORMAL_MODULE_SENTINEL' };
     db.ownerDirectives = [{ authorId:'10001', scope:'group:20001', key:'language', text:'用中文交流', active:true, version:1 }];
-    db.memories[0].summary = 'MEMORY_SENTINEL';
+    db.memories[0].summary = 'LEGACY_PRIVATE_SENTINEL';
+    db.memories[0].profiles[0].summary = 'MEMORY_SENTINEL';
     db.messages.forEach(m => { m.content = 'OLDER_HISTORY_SENTINEL' + '旧'.repeat(900); });
     const e = event({ userId:'10001', quotedMessage:{ userId:'10004', nickname:'Another', text:'QUOTE_SENTINEL' } });
     const prompt = buildPrompt(db, db.groups[0], e, { policy:'owner' });
@@ -210,6 +213,7 @@ try {
     assert.ok(text.includes('用中文交流') && text.includes('QUOTE_SENTINEL') && text.includes('10004'));
     assert.ok(text.includes('ownerId') && text.includes('isOwner'));
     assert.ok(!text.includes('NORMAL_PERSONALITY_SENTINEL'));
+    assert.equal(text.split('GLOBAL_PERSONALITY_SENTINEL').length - 1, 1);
     assert.ok(text.length < 5200, 'Saving prompt must remain bounded even with long history');
     const beforeSettings = structuredClone(db.settings);
     const normal = structuredClone(db); normal.settings.tokenSavingMode = false;
@@ -217,9 +221,11 @@ try {
     buildPrompt(db, db.groups[0], e, { policy:'owner' });
     assert.deepEqual(buildPrompt(normal, normal.groups[0], e, { policy:'owner' }), first);
     assert.ok(JSON.stringify(first).includes('NORMAL_PERSONALITY_SENTINEL'));
+    assert.equal(JSON.stringify(first).split('GLOBAL_PERSONALITY_SENTINEL').length - 1, 1);
     assert.deepEqual(db.settings, beforeSettings);
     const memberPrompt = buildPrompt(db, db.groups[0], event(), { policy:'normal' });
     assert.equal(JSON.stringify(memberPrompt).split('MEMORY_SENTINEL').length - 1, 1);
+    assert.ok(!JSON.stringify(memberPrompt).includes('LEGACY_PRIVATE_SENTINEL'));
   });
   await test('saving dialogue module is independent of normal conversation and preserves the sticker contract', async () => {
     const { applyModulePersonality, resolvePromptModule } = await import('../server/promptStudio.ts');

@@ -89,6 +89,9 @@ function argsAfterAlias(rawRest: string, alias: string): string {
   return tokens.slice(aliasTokens).join(' ');
 }
 
+const otherHydrantModes = new Set(['taiko', 'catch', 'mania', 'ctb', 'osu!taiko', 'osu!catch', 'osu!mania', '1', '2', '3']);
+const hydrantModes = new Set(['osu', 'std', 'osu!std', 'standard', '0', ...otherHydrantModes]);
+
 function modeSuffix(value: string): { mode: string; rest: string } {
   const match = /^(.*?)\s*[,，]\s*(\S*)\s*$/.exec(value);
   if (match) return { mode: match[2], rest: match[1] };
@@ -141,9 +144,14 @@ export function matchQuickCommand(event: { text: string; atTargets?: string[] })
     const def = HYDRANT_DEFS.find((d) => d.handler === 'self_profile')!;
     return { def, cmdText: hydrant, alias: '~', args: rest, prefix: 'none', atTargets, extraMode: mode };
   }
-  if (/^查/.test(raw)) {
-    const { mode, rest } = modeSuffix(raw.slice(1).trim());
-    if (atTargets.length > 0) {
+  if (raw.startsWith('查')) {
+    // Parse the entire CQ segment before its optional mode. The comma inside
+    // [CQ:at,qq=…] belongs to the mention, even when there is no mode.
+    const command = /^\s*(\[CQ:at,qq=(\d+)(?:,[^\]]*)?\])?\s*(?:[,，]\s*([\w!]+))?$/u.exec(raw.slice(1));
+    if (command && atTargets.length === 1 && (!command[2] || command[2] === atTargets[0])) {
+      const rest = command[1] || '';
+      const mode = command[3] || '';
+      if (mode && !hydrantModes.has(mode.toLowerCase())) return null;
       const def = HYDRANT_DEFS.find((d) => d.handler === 'at_profile')!;
       return { def, cmdText: raw, alias: '查', args: rest, prefix: 'none', atTargets, extraMode: mode };
     }
@@ -378,7 +386,7 @@ export function quickPayload(result: string | { content: string; images?: string
 function stdOnlyNote(mode: string): string | null {
   if (!mode) return null;
   const normalized = mode.toLowerCase();
-  if (['taiko', 'catch', 'mania', 'ctb', 'osu!taiko', 'osu!catch', 'osu!mania'].includes(normalized)) {
+  if (otherHydrantModes.has(normalized)) {
     return '目前只支持 osu!std 查询。';
   }
   return null;

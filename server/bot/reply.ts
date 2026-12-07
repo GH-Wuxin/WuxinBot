@@ -152,26 +152,6 @@ export async function sendReplySegments(sendMessage, event, replyText) {
   return segments;
 }
 
-/**
- * Narrow identity guard. The legacy rewrite is no longer a style/length
- * classifier: only a reply that denies its own @ / reply target gets corrected.
- * Tone, punctuation, role-play and implementation wording are left to the
- * persona prompt and sanitization instead of a hidden second writer.
- */
-export function isWeirdReply(text) {
-  const value = String(text || '');
-  const patterns = [
-    /(没有|没)回应.*(at|@).*(不是|不).*(自己|我)/,
-    /(没有|没)回应.*(at|@).*(其他|别人|群友)/,
-    /(at|@).*(不是|不).*(自己|我|本)/,
-    /(at|@).*(是|的是).*(其他|别人|群友)/,
-    /刚才.*(at|@).*(不是|错)/,
-    /你.*(at|@).*(别人|其他)/,
-    /我.*(不该|不应该|不能).*(回复|回应|说话|插话)/,
-  ];
-  return patterns.some((pattern) => pattern.test(value));
-}
-
 export async function rewriteNormalReply(db, originalText, event, options = {}) {
   const { reasoningRouter, turnId, completeChatFn = completeChat, telemetryWriteFn } = options;
   const rewriteInput = reasoningInput('rewrite', { previousFastFailure: true });

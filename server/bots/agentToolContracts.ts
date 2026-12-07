@@ -58,7 +58,8 @@ const V2_TOOL_REFERENCE_REPLACEMENTS: ReadonlyArray<readonly [RegExp, string]> =
   [/capability=pp_calc/g, 'osu_calculate_pp'],
   [/capability=bp_type/g, 'osu_analyze_best_score_types'],
   [/capability=recent/g, 'osu_get_recent_score'],
-  [/capability=bp/g, 'osu_get_best_scores'],
+  [/capability=bp_range\b/g, 'osu_get_best_scores'],
+  [/capability=bp\b/g, 'osu_get_best_score'],
   [/beatmap_lookup\s*\/\s*pp_calc\s*\/\s*leaderboard/g, 'osu_get_beatmap / osu_calculate_pp / osu_get_leaderboard'],
   [/\bbeatmap_lookup\b/g, 'osu_get_beatmap'],
   [/\bleaderboard\b/g, 'osu_get_leaderboard'],
@@ -68,7 +69,7 @@ const V2_TOOL_REFERENCE_REPLACEMENTS: ReadonlyArray<readonly [RegExp, string]> =
   [/query_osu/g, '当前可见的对应工具'],
 ];
 
-/** Rewrite historical prompt text only at the V2 request boundary. */
+/** Adapt built-in prompts and tool descriptions to the V2 tool names. */
 export function rewriteLegacyToolReferencesForV2(content: string): string {
   return V2_TOOL_REFERENCE_REPLACEMENTS.reduce(
     (text, [pattern, replacement]) => text.replace(pattern, replacement),
@@ -99,8 +100,6 @@ const CAPABILITY_TOOL_NAMES: Readonly<Record<CapabilityName, string>> = {
   player_skill_image: 'osu_send_player_skill_card',
   skill_compare_image: 'osu_send_skill_compare_card',
   recent_skill_image: 'osu_send_recent_skill_card',
-  // recent / info / skill 已下线：最近成绩与资料卡并进 osu_get_player，
-  // 技能雷达本来就和 pp_plus 是同一份数据。它们保留映射只为旧指令路径。
   recent: 'osu_get_recent_score',
   info: 'osu_get_player_card',
   profile: 'osu_get_player',
@@ -159,7 +158,15 @@ export function buildV2OsuAgentToolSchemas(options: { phase?: 'text' | 'image' }
           parameters: {
             type: 'object' as const,
             properties: Object.fromEntries(
-              applicableParams.map((param) => [param.name, v2SchemaFragment(queryOsuParamJsonSchema(param))]),
+              applicableParams.map((param) => {
+                const schema = queryOsuParamJsonSchema(param);
+                if (capability.name === 'score_image' && param.name === 'mods') {
+                  schema.description = '仅 beatmap_score 可填。组合连写，如 HDHR、HDDA。NM 仅查无 Mod，省略表示不限。';
+                  schema.pattern = '^\\+?([A-Za-z0-9]{2}){1,8}$';
+                  schema.maxLength = 17;
+                }
+                return [param.name, v2SchemaFragment(schema)];
+              }),
             ),
             ...(required.length > 0 ? { required } : {}),
           },
@@ -198,6 +205,10 @@ export function normalizeAgentToolCall(toolCall: LlmToolCall): LlmToolCall {
     const parsed = JSON.parse(toolCall.function.arguments);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return toolCall;
     args = parsed;
+    // A stale legacy selector must not redirect a card or comparison request
+    // to a different command and bypass its required arguments.
+    if (['score_image', 'compare_skill', 'skill_compare_image'].includes(capability)
+      && Object.hasOwn(args, 'capability') && args.capability !== capability) return toolCall;
   } catch {
     // Do not turn broken arguments into a valid default capability query.
     return toolCall;

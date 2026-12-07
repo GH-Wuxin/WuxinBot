@@ -1,5 +1,7 @@
+import { conversationMemory } from '../memoryScope.js';
 // Owner experience/nick/style/me handlers split from server/bot/ownerCommands.ts.
 import { readDb, updateDb, nowIso } from '../../store.js';
+import { llmWorkAllowed } from '../../llmPolicy.js';
 import {
   getExperience,
   getUnlockedFeatures,
@@ -13,24 +15,28 @@ import { extractAtQq, parseTargetAndRest, llmContentFilter } from '../gate.js';
 import { sendForwardText } from '../reply.js';
 import type { OwnerHandlerContext, OwnerCommandResult } from './types.js';
 
+function memberInGroup(db: any, groupId: unknown, userId: unknown) {
+  if (!groupId || !userId) return undefined;
+  return (db.users || []).find((user: any) =>
+    String(user.groupId) === String(groupId) && String(user.userId) === String(userId)
+  );
+}
+
 function groupDisplayName(db: any, event: any, userId: string): string {
   const target = String(userId);
   const groupId = String(event.groupId || '');
   if (target === String(event.userId) && String(event.nickname || '').trim()) {
     return String(event.nickname).trim();
   }
-  const groupUser = [...(db.users || [])].reverse().find((user: any) =>
-    String(user.groupId) === groupId && String(user.userId) === target && String(user.nickname || '').trim()
-  );
+  const groupUser = memberInGroup(db, groupId, target);
   if (groupUser?.nickname) return String(groupUser.nickname).trim();
   const recentMessage = [...(db.messages || [])].reverse().find((message: any) =>
+    event.type === 'group' && message.type === 'group' && message.inContext !== false &&
+    (!message.accountId || message.accountId === String(db.settings.selfQq)) &&
     String(message.groupId) === groupId && String(message.userId) === target && String(message.nickname || '').trim()
   );
   if (recentMessage?.nickname) return String(recentMessage.nickname).trim();
-  const memory = (db.memories || []).find((item: any) =>
-    String(item.userId) === target && (item.groupsSeen || []).some((seen: any) => String(seen) === groupId)
-  );
-  if (memory?.nickname) return String(memory.nickname).trim();
+  // A legacy profile's nickname may have been learned in another group.
   return target;
 }
 
@@ -45,7 +51,7 @@ export async function ownerLvHandler(ctx: OwnerHandlerContext): Promise<OwnerCom
   const lines = [`${nickname} 的等级`, bar];
   if (features.length) lines.push('已解锁: ' + features.join(' · '));
   if (exp.level >= 2) {
-    const user = (db.users || []).find((u) => String(u.userId) === targetQq);
+    const user = memberInGroup(db, ctx.event.groupId, targetQq);
     if (user?.customName) lines.push(`称呼: ${user.customName}`);
   }
   const title = isSelf ? '我的等级' : `${nickname} 的等级`;
@@ -82,6 +88,57 @@ export async function ownerTopHandler(ctx: OwnerHandlerContext): Promise<OwnerCo
   return { replied: Boolean(ctx.sendMessage), reason: '显示排行榜' };
 }
 
+type Preference = 'customName' | 'customStyle';
+const pendingReviews = new Map<string, AbortController>();
+
+async function changePreference(
+  ctx: OwnerHandlerContext, userId: string, field: Preference, value: string,
+): Promise<OwnerCommandResult> {
+  const groupId = String(ctx.event.groupId);
+  const account = String(ctx.commandDb.settings.selfQq || '');
+  const key = JSON.stringify([account, groupId, userId, field]);
+  const label = field === 'customName' ? '称呼' : '交互风格';
+  const reply = async (text: string, reason = text) => {
+    if (ctx.sendMessage) await ctx.sendMessage(ctx.event, text);
+    return { replied: Boolean(ctx.sendMessage), reason };
+  };
+
+  // Only the latest submission may take effect. Clearing also invalidates
+  // older reviews and remains available when the model is offline.
+  pendingReviews.get(key)?.abort();
+  const ticket = new AbortController();
+  pendingReviews.set(key, ticket);
+  try {
+    if (value) {
+      const review = await llmContentFilter(value, label, ticket.signal);
+      if (pendingReviews.get(key) !== ticket) return reply('已有更新的操作，本次设置未生效。');
+      if (review.ok === false) return reply(review.reason);
+    }
+    const saved = updateDb(draft => {
+      if (String(draft.settings.selfQq || '') !== account || (value && !llmWorkAllowed(draft))) return false;
+      draft.users ||= [];
+      const user = memberInGroup(draft, groupId, userId);
+      if (user) {
+        user[field] = value;
+        user.updatedAt = nowIso();
+      } else if (value) {
+        draft.users.push({
+          groupId, userId, nickname: '', policy: 'normal', attentionLevel: 3, allowCommands: false,
+          [field]: value, createdAt: nowIso(), updatedAt: nowIso(),
+        });
+      }
+      return true;
+    });
+    if (!saved) return reply('审核期间设置已变化，本次未生效。请重新提交。');
+    if (!value) return reply(field === 'customName' ? '称呼已清除。' : '个人风格已清除。', '清除' + label);
+    return field === 'customName'
+      ? reply(`称呼已设置为：${value}`, '设置称呼')
+      : reply('个人风格已设置。Bot 回复你时会参考这个风格。', '设置风格');
+  } finally {
+    if (pendingReviews.get(key) === ticket) pendingReviews.delete(key);
+  }
+}
+
 export async function ownerNickHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
   const db = ctx.commandDb;
   const parsedTarget = parseTargetAndRest(ctx.commandArgs, ctx.event, { allowNumeric: false });
@@ -108,17 +165,10 @@ export async function ownerNickHandler(ctx: OwnerHandlerContext): Promise<OwnerC
     name = ctx.commandArgs.trim();
   }
 
-  if (name === 'clear' || name === '清除') {
-    updateDb((draft) => {
-      const u = (draft.users || []).find((u) => String(u.userId) === realTarget && String(u.groupId) === String(ctx.event.groupId));
-      if (u) { u.customName = ''; u.updatedAt = nowIso(); }
-    });
-    if (ctx.sendMessage) await ctx.sendMessage(ctx.event, '称呼已清除。');
-    return { replied: Boolean(ctx.sendMessage), reason: '清除称呼' };
-  }
+  if (name === 'clear' || name === '清除') return changePreference(ctx, String(realTarget), 'customName', '');
 
   if (!name) {
-    const user = (db.users || []).find((u) => String(u.userId) === realTarget);
+    const user = memberInGroup(db, ctx.event.groupId, realTarget);
     const current = user?.customName;
     if (ctx.sendMessage) await ctx.sendMessage(ctx.event, current ? `当前称呼：${current}` : '还未设置称呼。用 /w nick 称呼 来设置。');
     return { replied: Boolean(ctx.sendMessage), reason: '查看称呼' };
@@ -130,26 +180,7 @@ export async function ownerNickHandler(ctx: OwnerHandlerContext): Promise<OwnerC
     return { replied: Boolean(ctx.sendMessage), reason: '称呼长度不合规' };
   }
 
-  // LLM content filter
-  const nickFilter = await llmContentFilter(name, '称呼');
-  if (!nickFilter.ok) {
-    if (ctx.sendMessage) await ctx.sendMessage(ctx.event, `内容不合适：${nickFilter.reason}。请换一个。`);
-    return { replied: Boolean(ctx.sendMessage), reason: '称呼内容被过滤' };
-  }
-
-  updateDb((draft) => {
-    if (!draft.users) draft.users = [];
-    let u = draft.users.find((u) => String(u.userId) === realTarget && String(u.groupId) === String(ctx.event.groupId));
-    if (!u) {
-      u = { groupId: String(ctx.event.groupId), userId: String(realTarget), nickname: '', policy: 'normal', attentionLevel: 3, allowCommands: false, customName: name, createdAt: nowIso(), updatedAt: nowIso() };
-      draft.users.push(u);
-    } else {
-      u.customName = name;
-      u.updatedAt = nowIso();
-    }
-  });
-  if (ctx.sendMessage) await ctx.sendMessage(ctx.event, `称呼已设置为：${name}`);
-  return { replied: Boolean(ctx.sendMessage), reason: '设置称呼' };
+  return changePreference(ctx, String(realTarget), 'customName', name);
 }
 
 export async function ownerStyleHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
@@ -177,17 +208,10 @@ export async function ownerStyleHandler(ctx: OwnerHandlerContext): Promise<Owner
     content = ctx.commandArgs.trim();
   }
 
-  if (content === 'clear' || content === '清除') {
-    updateDb((draft) => {
-      const u = (draft.users || []).find((u) => String(u.userId) === realTarget && String(u.groupId) === String(ctx.event.groupId));
-      if (u) { u.customStyle = ''; u.updatedAt = nowIso(); }
-    });
-    if (ctx.sendMessage) await ctx.sendMessage(ctx.event, '个人风格已清除。');
-    return { replied: Boolean(ctx.sendMessage), reason: '清除风格' };
-  }
+  if (content === 'clear' || content === '清除') return changePreference(ctx, String(realTarget), 'customStyle', '');
 
   if (!content) {
-    const user = (db.users || []).find((u) => String(u.userId) === realTarget);
+    const user = memberInGroup(db, ctx.event.groupId, realTarget);
     const current = user?.customStyle;
     if (ctx.sendMessage) await ctx.sendMessage(ctx.event, current ? `当前个人风格：${current}` : '还未设置个人风格。用 /w style 内容 来设置。');
     return { replied: Boolean(ctx.sendMessage), reason: '查看风格' };
@@ -199,26 +223,7 @@ export async function ownerStyleHandler(ctx: OwnerHandlerContext): Promise<Owner
     return { replied: Boolean(ctx.sendMessage), reason: '风格内容过长' };
   }
 
-  // LLM content filter
-  const styleFilter = await llmContentFilter(content, '交互风格');
-  if (!styleFilter.ok) {
-    if (ctx.sendMessage) await ctx.sendMessage(ctx.event, `内容不合适：${styleFilter.reason}。请修改。`);
-    return { replied: Boolean(ctx.sendMessage), reason: '风格内容被过滤' };
-  }
-
-  updateDb((draft) => {
-    if (!draft.users) draft.users = [];
-    let u = draft.users.find((u) => String(u.userId) === realTarget && String(u.groupId) === String(ctx.event.groupId));
-    if (!u) {
-      u = { groupId: String(ctx.event.groupId), userId: String(realTarget), nickname: '', policy: 'normal', attentionLevel: 3, allowCommands: false, customStyle: content, createdAt: nowIso(), updatedAt: nowIso() };
-      draft.users.push(u);
-    } else {
-      u.customStyle = content;
-      u.updatedAt = nowIso();
-    }
-  });
-  if (ctx.sendMessage) await ctx.sendMessage(ctx.event, '个人风格已设置。Bot 回复你时会参考这个风格。');
-  return { replied: Boolean(ctx.sendMessage), reason: '设置风格' };
+  return changePreference(ctx, String(realTarget), 'customStyle', content);
 }
 
 export async function ownerMeHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
@@ -229,7 +234,7 @@ export async function ownerMeHandler(ctx: OwnerHandlerContext): Promise<OwnerCom
     return { replied: Boolean(ctx.sendMessage), reason: '等级不足' };
   }
   const info = getLevelInfo(exp.level);
-  const mem = (db.memories || []).find((m) => String(m.userId) === String(ctx.event.userId));
+  const mem = conversationMemory(db, ctx.event);
   if (!mem) {
     if (ctx.sendMessage) await ctx.sendMessage(ctx.event, '还没有关于你的画像数据。多聊聊天就有了。');
     return { replied: Boolean(ctx.sendMessage), reason: '无画像' };
@@ -242,7 +247,6 @@ export async function ownerMeHandler(ctx: OwnerHandlerContext): Promise<OwnerCom
     mem.speechStyle && `说话：${mem.speechStyle}`,
     mem.behavior && `行为：${mem.behavior}`,
     mem.preferences && `偏好：${mem.preferences}`,
-    mem.manualNotes && `备注：${mem.manualNotes}`,
     `───────────────`,
     `${info.emoji} ${info.title} · ${roundDisplayedXp(exp.xp)} XP · 活跃 ${exp.activeDays} 天`,
   ].filter(Boolean);

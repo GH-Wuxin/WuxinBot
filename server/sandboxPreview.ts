@@ -1,3 +1,4 @@
+import { conversationMemory } from './bot/memoryScope.js';
 // Sandbox preview: pure gate/prompt computation for the console.
 // Preview inputs must never reach the authoritative store: readDb() returns the
 // process-wide cached object, so any field mutated here would leak into later
@@ -62,7 +63,7 @@ export async function runSandboxPreview(body: any = {}) {
   const promptPreview = messages.map((m) => `[${m.role}]\n${m.content.slice(0, 500)}`).join('\n\n---\n\n').slice(0, 3000);
 
   // Profile previews
-  const memory = useMemory ? (db.memories || []).find((m) => String(m.userId) === userId) : null;
+  const memory = useMemory ? conversationMemory(db, sandboxEvent) : null;
   const rawGroupProfile = useGroupProfile ? (db.groupProfiles || []).find((p) => String(p.groupId) === groupId) : null;
   const gp = rawGroupProfile && hasGroupProfileContent(rawGroupProfile) ? rawGroupProfile : null;
   const rels = useRelationship ? (db.relationshipProfiles || []).filter((p) => String(p.groupId) === groupId && (p.userA === userId || p.userB === userId)) : [];

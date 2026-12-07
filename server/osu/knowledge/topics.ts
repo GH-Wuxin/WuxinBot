@@ -1,7 +1,6 @@
 import type { OsuKnowledgeEntry } from './types.js';
 import { formatKnowledgeBlock } from './types.js';
 import { OSU_KNOWLEDGE_SOURCES, WIKI_SOURCE } from './sources.js';
-import { buildModKnowledge, MOD_ANALYSIS_ENTRIES } from './mods.js';
 
 export const TOPIC_ENTRIES: readonly OsuKnowledgeEntry[] = [
   {
@@ -34,68 +33,6 @@ export const TOPIC_ENTRIES: readonly OsuKnowledgeEntry[] = [
   },
 ];
 
-function includesAny(value: string, patterns: RegExp[]): boolean {
-  return patterns.some((pattern) => pattern.test(value));
-}
-
-const TOPIC_MOD_ACRONYMS = [
-  ...Object.keys(MOD_ANALYSIS_ENTRIES),
-  'NM', 'HD', 'HR', 'DT', 'NC',
-].sort((left, right) => right.length - left.length);
-
-function splitMentionedModToken(token: string): string[] {
-  const value = token.toUpperCase();
-  const memo = new Map<number, string[] | null>();
-  const visit = (index: number): string[] | null => {
-    if (index === value.length) return [];
-    if (memo.has(index)) return memo.get(index) || null;
-    for (const mod of TOPIC_MOD_ACRONYMS) {
-      if (!value.startsWith(mod, index)) continue;
-      const tail = visit(index + mod.length);
-      if (tail) {
-        const result = [mod, ...tail];
-        memo.set(index, result);
-        return result;
-      }
-    }
-    memo.set(index, null);
-    return null;
-  };
-  return visit(0) || [];
-}
-
-function mentionedModAcronyms(value: string): Set<string> {
-  const result = new Set<string>();
-  for (const token of value.match(/\b[A-Z]{2,16}\b/g) || []) {
-    for (const mod of splitMentionedModToken(token)) result.add(mod);
-  }
-  return result;
-}
-
-export function buildOsuTopicKnowledge(text: string): string {
-  const value = String(text || '');
-  const mentionedAcronyms = mentionedModAcronyms(value.toUpperCase());
-  const entries: OsuKnowledgeEntry[] = [];
-  const addById = (...ids: string[]) => {
-    for (const id of ids) {
-      const entry = TOPIC_ENTRIES.find((item) => item.id === id);
-      if (entry && !entries.includes(entry)) entries.push(entry);
-    }
-  };
-
-  if (includesAny(value, [/\bpp\b/i, /\bbp\d*\b/i, /rank|排名|表现分|加权/i])) addById('performance_detail');
-  if (
-    ['DT', 'NC', 'HT', 'DC'].some((mod) => mentionedAcronyms.has(mod))
-    || includesAny(value, [/星数|BPM|倍速|时钟|clock/i])
-  ) addById('dt_ht_clock');
-  if (includesAny(value, [/\bAR\b/i, /低\s*AR|高\s*AR|读图|reading/i])) addById('ar_detail');
-  if (includesAny(value, [/\bOD\b/i, /判定窗|hit\s*window|准确率|\bAcc\b/i])) addById('od_detail');
-  if (includesAny(value, [/\b(?:SS|SSH|SH)\b/i, /银S|银色评级|评级/i])) addById('grade_detail');
-  if (includesAny(value, [/aim|jump|stream|flow|alt|tech|speed|reading|跳图|串图|切换|读图|串批|跳批/i])) addById('pattern_detail');
-  if (includesAny(value, [/分析|画像|评价|为什么|能力|偏科/i])) addById('analysis_evidence');
-
-  const mentionedMods = Object.keys(MOD_ANALYSIS_ENTRIES).filter((mod) => mentionedAcronyms.has(mod));
-  const modKnowledge = buildModKnowledge(mentionedMods);
-  const topicKnowledge = formatKnowledgeBlock('当前话题调用的 osu! 专业知识', entries);
-  return [topicKnowledge, modKnowledge].filter(Boolean).join('\n\n');
+export function buildOsuTopicKnowledge(ids: readonly string[]): string {
+  return formatKnowledgeBlock('osu! 专业知识', TOPIC_ENTRIES.filter(entry => ids.includes(entry.id)));
 }

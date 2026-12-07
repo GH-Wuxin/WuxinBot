@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { activeModelName } from './modelConfig.js';
 import { isLlmEnabled, setLlmExecutionEnabled } from './llmPolicy.js';
+import { desktopMemory as publicMemory, revokeUnavailableProfiles } from './bot/memoryScope.js';
 import { buildOpenAIUsageStats, buildUsageStats, usageDayStart } from './usage.js';
 import { validSocialState } from './bot/social/state.js';
 import { pruneBackupFiles, resolveBackupRetention } from './backupFiles.js';
@@ -1011,6 +1012,12 @@ function markMemoryBucketMutation(
   dirtyMemoryBuckets.add('*');
 }
 
+// XP, display names and routine group counters change frequently. Only
+// access changes can revoke queued profile work.
+const memoryAccessFields = new Set([
+  'enabled', 'policy', 'mode', 'userId', 'groupId', 'selfQq', 'ownerQq',
+  'memoryEnabled', 'globalPaused', 'externalBotQqs', 'botRegistry', 'qq',
+]);
 function trackedMutationProxy(
   target,
   dirtyKeys: Set<string>,
@@ -1018,7 +1025,8 @@ function trackedMutationProxy(
   proxies = new WeakMap(),
   rawTargets = new WeakMap<object, object>(),
   dirtyMemoryBuckets?: Set<string>,
-  memoryBucket = ''
+  memoryBucket = '',
+  access = { changed: false }
 ) {
   if (!target || typeof target !== 'object') return target;
   if (proxies.has(target)) return proxies.get(target);
@@ -1038,17 +1046,21 @@ function trackedMutationProxy(
         proxies,
         rawTargets,
         dirtyMemoryBuckets,
-        nextMemoryBucket
+        nextMemoryBucket,
+        access
       );
     },
     set(object, property, value, receiver) {
       const key = rootKey || (typeof property === 'string' ? property : '');
+      if (['settings','groups','users'].includes(key) && (!rootKey || Array.isArray(object) || memoryAccessFields.has(String(property)))
+          || key === 'memories' && property === 'enabled') access.changed = true;
       if (key) dirtyKeys.add(key);
       markMemoryBucketMutation(dirtyMemoryBuckets, rootKey, memoryBucket, object, property, value, rawTargets);
       return Reflect.set(object, property, unwrapTrackedValue(value, rawTargets), receiver);
     },
     deleteProperty(object, property) {
       const key = rootKey || (typeof property === 'string' ? property : '');
+      if (['settings','groups','users'].includes(key) || key === 'memories' && property === 'enabled') access.changed = true;
       if (key) dirtyKeys.add(key);
       markMemoryBucketMutation(dirtyMemoryBuckets, rootKey, memoryBucket, object, property, undefined, rawTargets);
       return Reflect.deleteProperty(object, property);
@@ -1066,10 +1078,12 @@ export function updateDb(mutator) {
     const db = readDbUnlocked();
     const dirtyKeys = new Set<string>();
     const dirtyMemoryBuckets = new Set<string>();
-    const trackedDb = trackedMutationProxy(db, dirtyKeys, '', new WeakMap(), new WeakMap(), dirtyMemoryBuckets);
+    const access = { changed: false };
+    const trackedDb = trackedMutationProxy(db, dirtyKeys, '', new WeakMap(), new WeakMap(), dirtyMemoryBuckets, '', access);
     let result;
     try {
       result = mutator(trackedDb);
+      if (access.changed) revokeUnavailableProfiles(trackedDb);
       applyRetention(trackedDb);
       if (dirtyKeys.size > 0) {
         writeDirtyShards(db, dirtyKeys, dirtyMemoryBuckets);
@@ -1086,24 +1100,7 @@ export function updateDb(mutator) {
   });
 }
 
-export function publicMemory(memory: any, includeSamples = true) {
-  const value = { ...memory };
-  if (!includeSamples) {
-    delete value.samples;
-    delete value.recentDynamics;
-    delete value.profileMeta;
-    return value;
-  }
-  return {
-    ...value,
-    samples: (memory.samples || []).slice(-10).map((sample) => ({
-      ...sample,
-      context: sample.context
-        ? { ...sample.context, nearby: (sample.context.nearby || []).slice(-2) }
-        : sample.context
-    }))
-  };
-}
+export { publicMemory };
 
 export function publicDb(db = readDb(), options: { includeMemorySamples?: boolean } = {}) {
   const includeMemorySamples = options.includeMemorySamples !== false;

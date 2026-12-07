@@ -17,37 +17,6 @@ const MODE_ALIASES: Record<string, string> = {
   mania: 'mania',
 };
 
-// Signals that the current message is actually on an osu! topic. Speaker/mention
-// skill memory is only injected when the conversation is osu-related; otherwise
-// a big player dossier sits in the prompt for no reason and drags casual chat
-// back to osu! ("晚上吃什么" must not trigger "你 BP 里 HD 占比那么高").
-const OSU_TOPIC_SIGNALS = [
-  /osu|屙屎/i,
-  /\bbp\b|\bbp\s*#?\s*\d|bplist|\bbs\b|\bbs\s*#?\s*\d|best\s*play|top\s*play/i,
-  /\bpp\b|acc(?:uracy)?|准确率|准度/i,
-  /\brank|排名|世界第|全球第/i,
-  /星数|星级|★|打图|刷图|推图|过图|收图/i,
-  /\bfc\b|全连|\bs\s*rank\b|\bss\b|\bsh\b/i,
-  /手感|状态|飘|choke|串图|跳图|aim|stream|alt|tech|speed|flow|stamina|precision/i,
-  /mania|taiko|catch|ctb|std/i,
-  /recent|最近|今日|昨天.*成绩|成绩/i,
-  /图池|比赛|match|mp\b|观战/i,
-  /绑定|bind/i,
-  /\bmods?\b|\bhd\b|\bhr\b|\bdt\b|\bnc\b|\bez\b|\bnf\b|\bht\b/i,
-  /技能|skill|雷达|pp\+/i,
-  /谱面|beatmap|map\s*id|图\b/i,
-  /玩家|info|profile|资料|卡片|个人信息/i,
-  /得分|游玩|时长|hours|play\s*count/i,
-  /排行榜|leaderboard|\bwr\b|纪录|记录/i,
-];
-
-export function isLikelyOsuTopic(text: unknown): boolean {
-  const value = String(text || '').toLowerCase();
-  if (!value.trim()) return false;
-  if (/^\/w(?:uxin)?\s+osu(?:\s|$)/i.test(value)) return true;
-  return OSU_TOPIC_SIGNALS.some((re) => re.test(value));
-}
-
 function finiteNumber(value: unknown, fallback = 0): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
@@ -306,15 +275,6 @@ export function resolveSkillQq(params: {
 
 // ── Lookup skill records ──
 
-function preferredModeFromText(text: string): string | undefined {
-  const value = String(text || '').toLowerCase();
-  if (/(?:^|\W)(?:mania|下落式)(?:$|\W)/u.test(value)) return 'mania';
-  if (/(?:^|\W)(?:taiko|太鼓)(?:$|\W)/u.test(value)) return 'taiko';
-  if (/(?:^|\W)(?:catch|ctb|fruits|接水果)(?:$|\W)/u.test(value)) return 'fruits';
-  if (/(?:^|\W)(?:std|standard|osu!std)(?:$|\W)/u.test(value)) return 'osu';
-  return undefined;
-}
-
 function sortMatches(records: PlayerSkillRecord[], preferredMode?: string): PlayerSkillRecord[] {
   const normalizedMode = preferredMode ? normalizeSkillMode(preferredMode) : undefined;
   return [...records].sort((a, b) => {
@@ -413,12 +373,6 @@ export function saveSkillFromApiData(params: {
 
 // ── Bounded prompt context ──
 
-function numericTokenAppears(text: string, value: number): boolean {
-  if (!(value > 0)) return false;
-  const escaped = String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?:^|\\D)${escaped}(?:\\D|$)`).test(text);
-}
-
 function formatContextRecord(record: PlayerSkillRecord): string {
   const rank = record.rank > 0 ? `全球 #${record.rank.toLocaleString()}` : '未上榜';
   const ppPlusTop = record.ppPlus
@@ -452,17 +406,16 @@ function formatContextRecord(record: PlayerSkillRecord): string {
 }
 
 export function relevantPlayersSkillBlock(params: {
+  records?: PlayerSkillRecord[];
   userId?: string | number;
-  text?: string;
+  mode?: string;
   mentionedQqs?: Array<string | number>;
   maxRecords?: number;
 }): string {
-  const all = normalizedUniqueRecords(readDb().skillStore?.records || []);
+  const all = normalizedUniqueRecords(params.records ?? readDb().skillStore?.records ?? []);
   if (all.length === 0) return '';
 
-  const text = String(params.text || '');
-  const textLower = text.toLowerCase();
-  const preferredMode = preferredModeFromText(text);
+  const preferredMode = params.mode;
   const maxRecords = Math.max(1, Math.min(6, Math.trunc(params.maxRecords || DEFAULT_CONTEXT_LIMIT)));
   const selected: PlayerSkillRecord[] = [];
   const selectedKeys = new Set<string>();
@@ -477,37 +430,12 @@ export function relevantPlayersSkillBlock(params: {
     selectedKeys.add(best.recordKey!);
   };
 
-  // Speaker first, then explicit QQ mentions, then usernames/osu IDs present in
-  // text. Speaker/mention records are only pulled in when the message is on an
-  // osu! topic; naming a player in text is itself an osu-related signal.
-  const speakerQq = String(params.userId || '').trim();
-  const osuTopic = isLikelyOsuTopic(text);
-  if (speakerQq && osuTopic) {
-    addIdentityMatches(all.filter(record => record.userId === speakerQq));
-  }
-  if (osuTopic) {
-    for (const qq of params.mentionedQqs || []) {
-      const key = String(qq || '').trim();
-      if (key) addIdentityMatches(all.filter(record => record.userId === key));
-      if (selected.length >= maxRecords) break;
-    }
-  }
-  if (selected.length < maxRecords) {
-    const textMatches = all.filter(record =>
-      (record.osuUsername.length >= 2 && textLower.includes(record.osuUsername.toLowerCase())) ||
-      numericTokenAppears(text, record.osuUserId)
-    );
-    const identities = new Map<string, PlayerSkillRecord[]>();
-    for (const record of textMatches) {
-      const key = String(record.osuUserId || record.osuUsername.toLowerCase());
-      const group = identities.get(key) || [];
-      group.push(record);
-      identities.set(key, group);
-    }
-    for (const matches of identities.values()) {
-      addIdentityMatches(matches);
-      if (selected.length >= maxRecords) break;
-    }
+  // Only the speaker and explicit mentions are eligible. A name or number
+  // in unrelated prose cannot expose another player's saved profile.
+  for (const qq of [params.userId, ...(params.mentionedQqs || [])]) {
+    const key = String(qq || '').trim();
+    if (key) addIdentityMatches(all.filter(record => record.userId === key));
+    if (selected.length >= maxRecords) break;
   }
 
   if (selected.length === 0) return '';

@@ -7,9 +7,35 @@ import {
   updateRelationshipProfile,
   clearRelationshipProfile
 } from '../relationshipProfile.js';
-import { maybeUpdateMemoryProfile } from '../memory.js';
+import { ensureConversationMemory, maybeUpdateMemoryProfile } from '../memory.js';
+import { activeProfiles, conversationMemory, memoryEvent } from '../memoryScope.js';
+import { runBackgroundTask } from '../../backgroundTasks.js';
 import { sendForwardText } from '../reply.js';
 import type { OwnerHandlerContext, OwnerCommandResult } from './types.js';
+
+function commandProfile(db, event, userId) {
+  if (event.type !== 'private') return conversationMemory(db, event, userId);
+  if (String(event.userId) !== String(db.settings.ownerQq)) return undefined;
+  const choices = activeProfiles(db, userId);
+  return choices.length === 1 ? choices[0] : undefined;
+}
+
+// A manual QQ refresh acknowledges the command immediately. Its completion
+// contains status only and cannot hold the room's reply queue.
+async function queueManualProfile(ctx: OwnerHandlerContext, profile, guidance?: string): Promise<OwnerCommandResult> {
+  const { event, sendMessage } = ctx;
+  const target = memoryEvent(profile);
+  const receipt = '画像已排队，处理完会告诉你。';
+  if (sendMessage) await sendMessage(event, receipt);
+  void runBackgroundTask('memory.manual', async () => {
+    const result = await maybeUpdateMemoryProfile(target, {
+      force:true, kind:'memory-manual', profilingRule:guidance || undefined,
+    });
+    if (!sendMessage || !conversationMemory(readDb(), target)) return;
+    await sendMessage(event, result.ok ? result.reason : '画像暂时没有更新，请在管理页查看。');
+  });
+  return {replied:Boolean(sendMessage), reason:receipt};
+}
 
 export async function ownerNoteHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
   const event = ctx.event;
@@ -95,7 +121,7 @@ export async function ownerProfileHandler(ctx: OwnerHandlerContext): Promise<Own
       return { replied: Boolean(sendMessage), reason: reply };
     }
     const db = readDb();
-    const mem = (db.memories || []).find((m) => String(m.userId) === String(showTarget));
+    const mem = commandProfile(db, event, showTarget);
     if (!mem || (!mem.summary && !mem.traits && !mem.speechStyle && !mem.behavior && !mem.preferences)) {
       const reply = `${showTarget} 还没有画像数据。`;
       if (sendMessage) await sendMessage(event, reply);
@@ -110,7 +136,6 @@ export async function ownerProfileHandler(ctx: OwnerHandlerContext): Promise<Own
       mem.speechStyle && `说话：${mem.speechStyle}`,
       mem.behavior && `行为：${mem.behavior}`,
       mem.preferences && `偏好：${mem.preferences}`,
-      mem.manualNotes && `备注：${mem.manualNotes}`,
       dynamicsBlock,
       `\n发言数：${mem.profileMessageCount || 0} | 最近更新：${mem.lastProfiledAt ? new Date(mem.lastProfiledAt).toLocaleString('zh-CN') : '从未'}`
     ].filter(Boolean).join('\n');
@@ -126,88 +151,16 @@ export async function ownerProfileHandler(ctx: OwnerHandlerContext): Promise<Own
       return { replied: Boolean(sendMessage), reason: reply };
     }
     const db = readDb();
-    const mem = (db.memories || []).find((m) => String(m.userId) === String(samplesTarget));
+    const mem = conversationMemory(db, event, samplesTarget);
     if (!mem || !(mem.samples || []).length) {
       const reply = `${samplesTarget} 还没有发言样本。`;
       if (sendMessage) await sendMessage(event, reply);
       return { replied: Boolean(sendMessage), reason: reply };
     }
-    const all = mem.samples || [];
-    const usedNormal = all.filter((s) => s.usedForProfile && s.riskLevel === 'normal');
-    const lowConf = all.filter((s) => s.riskLevel === 'low-confidence');
-    const highRisk = all.filter((s) => s.riskLevel === 'high-risk');
-    const cards = all.filter((s) => !s.usedForProfile && s.type === 'card');
-    const otherExcluded = all.filter((s) => !s.usedForProfile && s.type !== 'card' && s.riskLevel === 'normal');
-
-    const meta = mem.profileMeta || {};
-    const metaLine = (field) => {
-      const m = meta[field];
-      if (!m || !m.confidence) return '';
-      return ` ${Math.round(m.confidence * 100)}%`;
-    };
-
     const lines = [
-      `${mem.nickname || samplesTarget} 的画像依据`,
-      `画像置信：整体${metaLine('traits')}${metaLine('speechStyle')}${metaLine('behavior')}${metaLine('preferences')}`,
-      '',
+      '以下是本群中经筛选保留的摘要。',
+      ...mem.samples.slice(-10).map(sample => String(sample.content)),
     ];
-
-    if (usedNormal.length > 0) {
-      const withCtx = usedNormal.filter((s) => s.context && s.context.nearby && s.context.nearby.length > 0);
-      const withoutCtx = usedNormal.filter((s) => !s.context || !s.context.nearby || s.context.nearby.length === 0);
-      if (withCtx.length > 0) {
-        lines.push(`—— 用于画像（${withCtx.length}条，带上下文）——`);
-        for (const s of withCtx.slice(-10)) {
-          const ctx = s.context;
-          let ctxSummary = '';
-          if (ctx.nearby && ctx.nearby.length > 0) {
-            const last = ctx.nearby[ctx.nearby.length - 1];
-            if (last && String(last.userId) !== String(samplesTarget)) {
-              ctxSummary = `  ← 接「${(last.nickname || last.userId)}：${last.content.slice(0, 30)}」`;
-            }
-          }
-          lines.push(`${s.content}${ctxSummary}`);
-        }
-        lines.push('');
-      }
-      if (withoutCtx.length > 0) {
-        lines.push(`—— 旧版画像依据（${withoutCtx.length}条，无上下文，权重已降低。新数据积累后将覆盖）——`);
-        for (const s of withoutCtx.slice(-6)) {
-          lines.push(`${s.content}`);
-        }
-        lines.push('');
-      }
-    }
-
-    if (lowConf.length > 0) {
-      lines.push(`—— 低置信观察（${lowConf.length}条，保留但不写画像）——`);
-      for (const s of lowConf.slice(-8)) {
-        const ctx = s.context;
-        let ctxSummary = s.reason;
-        if (ctx && ctx.nearby && ctx.nearby.length > 0) {
-          const prev = ctx.nearby[ctx.nearby.length - 1];
-          if (prev && String(prev.userId) !== String(samplesTarget)) {
-            ctxSummary += `，接「${prev.nickname || prev.userId}：${prev.content.slice(0, 30)}」`;
-          }
-        }
-        lines.push(`${s.content}  [${ctxSummary}]`);
-      }
-      lines.push('');
-    }
-
-    if (highRisk.length > 0) {
-      lines.push(`—— 高风险已降级（${highRisk.length}条，仅审计）——`);
-      for (const s of highRisk.slice(-5)) {
-        lines.push(`${s.content}  [${s.reason}]`);
-      }
-      lines.push('');
-    }
-
-    if (cards.length > 0 || otherExcluded.length > 0) {
-      const totalBg = cards.length + otherExcluded.length;
-      lines.push(`另有 ${totalBg} 条低权重/被排除样本（分享卡片、指令、过短文本等），不单独下结论。`);
-    }
-
     if (sendMessage) await sendForwardText(sendMessage, event, `${mem.nickname || samplesTarget} 画像依据`, lines.join('\n'));
     return { replied: Boolean(sendMessage), reason: `显示 ${samplesTarget} 画像依据` };
   }
@@ -220,24 +173,22 @@ export async function ownerProfileHandler(ctx: OwnerHandlerContext): Promise<Own
       if (sendMessage) await sendMessage(event, reply);
       return { replied: Boolean(sendMessage), reason: reply };
     }
-    updateDb((draft) => {
-      let mem = (draft.memories || []).find((m) => String(m.userId) === String(ruleTarget));
-      if (!mem) {
-        mem = {
-          id: crypto.randomUUID(), userId: ruleTarget, nickname: ruleTarget,
-          enabled: true, importanceLevel: 2, importanceLabel: '手动创建',
-          messageCount: 0, profileMessageCount: 0, pendingCount: 0, groupsSeen: [],
-          samples: [], summary: '', traits: '', speechStyle: '', behavior: '', preferences: '',
-          manualNotes: '', profilingRule: '', createdAt: nowIso(), updatedAt: nowIso()
-        };
-        draft.memories.push(mem);
-        // Re-resolve the attached entry before applying the rule; inserted
-        // plain objects are unwrapped by the mutation proxy.
-        mem = draft.memories.find((entry) => String(entry.userId) === String(ruleTarget));
-      }
-      mem.profilingRule = ruleText || '';
+    let applied = false;
+    updateDb(draft => {
+      const mem = event.type === 'group'
+        ? ensureConversationMemory(draft, {...event, userId:String(ruleTarget)})
+        : commandProfile(draft, event, ruleTarget);
+      if (!mem) return;
+      mem.profilingRule = ruleText;
+      mem.revision++;
       mem.updatedAt = nowIso();
+      applied = true;
     });
+    if (!applied) {
+      const reply = '请在对应的已启用群中设置画像约束。';
+      if (sendMessage) await sendMessage(event, reply);
+      return {replied:Boolean(sendMessage), reason:reply};
+    }
     const reply = ruleText
       ? `已设置 ${ruleTarget} 的画像约束：${ruleText}`
       : `已清除 ${ruleTarget} 的画像约束。`;
@@ -250,27 +201,9 @@ export async function ownerProfileHandler(ctx: OwnerHandlerContext): Promise<Own
     const guidance = parts.slice(4).join(' ').trim();
     if (!retryTarget) { const reply = '用法：/w profile retry @某人 画像方向。例如：/w profile retry @某人 重点关注技术和游戏方面的表达'; if (sendMessage) await sendMessage(event, reply); return { replied: Boolean(sendMessage), reason: reply }; }
     const db = readDb();
-    const mem = (db.memories || []).find((m) => String(m.userId) === String(retryTarget));
+    const mem = commandProfile(db, event, retryTarget);
     if (!mem) { const reply = '还没有这个用户的记忆数据。'; if (sendMessage) await sendMessage(event, reply); return { replied: Boolean(sendMessage), reason: reply }; }
-    if (sendMessage) await sendMessage(event, `正在按「${guidance || '默认方向'}」重算 ${mem.nickname || retryTarget} 的画像…`);
-    try {
-      const outcome = await maybeUpdateMemoryProfile({
-        ...event,
-        userId: String(retryTarget),
-        nickname: mem.nickname || String(retryTarget),
-        messageId: `${event.messageId || 'profile-retry'}:${retryTarget}`,
-      }, {
-        force: true,
-        kind: 'memory-manual-retry',
-        profilingRule: guidance || mem.profilingRule || '',
-      });
-      if (!outcome.ok) throw new Error(outcome.reason || outcome.error || '画像更新失败');
-      if (sendMessage) await sendMessage(event, `${mem.nickname || retryTarget} 画像重算完成：${outcome.reason}`);
-      return { replied: Boolean(sendMessage), reason: `定向重算 ${retryTarget} 画像` };
-    } catch (error) {
-      const reply = `重算失败：${error.message}`; if (sendMessage) await sendMessage(event, reply);
-      return { replied: Boolean(sendMessage), error: error.message, reason: reply };
-    }
+    return queueManualProfile(ctx, mem, guidance);
   }
   // /w profile clear @某人 — clear profile
   if (action === 'clear') {
@@ -283,13 +216,19 @@ export async function ownerProfileHandler(ctx: OwnerHandlerContext): Promise<Own
     updateDb((draft) => {
       const mem = (draft.memories || []).find((m) => String(m.userId) === String(clearTarget));
       if (!mem) return;
-      mem.summary = '';
-      mem.traits = '';
-      mem.speechStyle = '';
-      mem.behavior = '';
-      mem.preferences = '';
-      mem.pendingCount = 0;
-      mem.lastProfiledAt = '';
+      if (event.type === 'group') {
+        const selected = conversationMemory(draft, event, clearTarget);
+        if (selected) mem.profiles = mem.profiles.filter(p => p.id !== selected.id);
+      } else {
+        mem.profiles = [];
+        for (const field of ['summary','traits','speechStyle','behavior','preferences']) mem[field] = '';
+        mem.samples = [];
+        mem.recentDynamics = [];
+        mem.profileMeta = {};
+        mem.pendingCount = 0;
+        mem.lastProfiledAt = '';
+        if (draft.profileV3) delete draft.profileV3[String(clearTarget)];
+      }
       mem.updatedAt = nowIso();
     });
     const reply = `已清除 ${clearTarget} 的画像数据。`;
@@ -304,28 +243,13 @@ export async function ownerProfileHandler(ctx: OwnerHandlerContext): Promise<Own
     return { replied: Boolean(sendMessage), reason: reply };
   }
   const db = readDb();
-  let memory = (db.memories || []).find((m) => String(m.userId) === String(targetUser));
+  const memory = commandProfile(db, event, targetUser);
   if (!memory) {
     const reply = '还没有这个用户的记忆数据，等ta多说几句话后再试。';
     if (sendMessage) await sendMessage(event, reply);
     return { replied: Boolean(sendMessage), reason: reply };
   }
-  if (sendMessage) await sendMessage(event, `正在更新 ${memory.nickname || targetUser} 的画像…`);
-  try {
-    const outcome = await maybeUpdateMemoryProfile({
-      ...event,
-      userId: String(targetUser),
-      nickname: memory.nickname || String(targetUser),
-      messageId: `${event.messageId || 'profile-manual'}:${targetUser}`,
-    }, { force: true, kind: 'memory-manual' });
-    if (!outcome.ok) throw new Error(outcome.reason || outcome.error || '画像更新失败');
-    if (sendMessage) await sendMessage(event, `${memory.nickname || targetUser} 画像更新完成：${outcome.reason}`);
-    return { replied: Boolean(sendMessage), reason: `手动更新 ${targetUser} 画像` };
-  } catch (error) {
-    const reply = `画像更新失败：${error.message}`;
-    if (sendMessage) await sendMessage(event, reply);
-    return { replied: Boolean(sendMessage), error: error.message, reason: reply };
-  }
+  return queueManualProfile(ctx, memory);
 }
 
 export async function ownerRelationHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {

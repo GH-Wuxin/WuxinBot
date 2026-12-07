@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describeQuotedMessage, quotedSpeakerLabel, visualCapabilityNotice } from '../server/bot/prompt.ts';
-import { resolveConversationVisionImages } from '../server/bot/inboundContext.ts';
+import { recentImageToolForTurn, resolveConversationVisionImages } from '../server/bot/inboundContext.ts';
 
 let failed = 0;
 function check(ok, label, detail = '') {
@@ -71,6 +71,44 @@ const visionOffSelected = resolveConversationVisionImages(
   { images: [{ url: 'current' }], quotedMessage: { images: [{ url: 'quoted' }] } },
 );
 check(visionOffSelected.length === 0, '视觉关闭时不选择任何图片', JSON.stringify(visionOffSelected));
+
+// A follow-up cannot choose its own scope or silently switch to a newer upload.
+{
+  const event = { type: 'group', groupId: 'a', userId: 'speaker', messageId: 'turn', text: '看看上面的图' };
+  const row = {
+    id: 'earlier', accountId: 'self', role: 'user', type: 'group', groupId: 'a', userId: 'speaker',
+    inContext: true, createdAt: new Date().toISOString(),
+    media: { images: [{ url: 'https://gchat.qpic.cn/first', file: 'private' }] },
+  };
+  const db = { settings: { selfQq: 'self', visionMode: 'on' }, messages: [row] };
+  assert.deepEqual(resolveConversationVisionImages(db, event), []);
+  const offered = recentImageToolForTurn(db, event);
+  assert.deepEqual(offered.tool.function.parameters.properties, {});
+  db.messages.push({ ...row, id: 'current', sourceMessageId: event.messageId, media: undefined },
+    { ...row, id: 'later', media: { images: [{ url: 'https://gchat.qpic.cn/second' }] } });
+  const result = offered.execute(db, 'call');
+  assert.deepEqual(result.metadata.visionImages, [{ type: 'image', url: 'https://gchat.qpic.cn/first' }]);
+  assert.ok(!result.images && !result.content.includes('qpic.cn'));
+  for (const patch of [
+    { groupId: 'b' }, { userId: 'other' }, { accountId: 'other' }, { accountId: undefined },
+    { type: 'private' }, { role: 'assistant' }, { inContext: false },
+    { createdAt: new Date(Date.now() - 11 * 60_000).toISOString() },
+    { media: { images: [{ file: 'file:///private.png' }] } },
+    { media: { images: [{ url: 'https://qq.com.example.invalid/image' }] } },
+  ]) {
+    const changed = { ...db, messages: [{ ...row, ...patch }] };
+    assert.equal(recentImageToolForTurn(changed, event), null);
+    assert.equal(offered.execute(changed, 'call').ok, false);
+  }
+  assert.equal(recentImageToolForTurn(db, { ...event, replyMessageId: 'missing' }), null);
+  assert.equal(recentImageToolForTurn(db, { ...event, images: [{ url: 'current' }] }), null);
+  assert.equal(offered.execute({ ...db, settings: { ...db.settings, visionMode: 'off' } }, 'call').ok, false);
+  const privateEvent = { ...event, type: 'private', groupId: 'private' };
+  const privateDb = { ...db, messages: [{ ...row, type: 'private', groupId: 'private' }] };
+  assert.ok(recentImageToolForTurn(privateDb, privateEvent));
+  assert.equal(recentImageToolForTurn(privateDb, { ...privateEvent, userId: 'other' }), null);
+  console.log('PASS scoped recent image lookup, revalidation and model-only delivery');
+}
 
 const ownImage = visualCapabilityNotice(visionDb, { text: '看图', images: [{ url: 'a' }], quotedMessage: undefined });
 check(ownImage.includes('本轮已附带图片给你'), '当前消息自己的图仍按原样说明', ownImage);

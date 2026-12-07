@@ -1,9 +1,9 @@
 // Tool executor: handles LLM tool calls, runs the tool loop, manages bot communication.
 import { createHash } from 'node:crypto';
 import type { LlmToolCall, ToolResult, BotCommand } from './types.js';
-import {
-  validateOperation,
-} from './guard.js';
+import { parseComparisonPlayers, validateOperation } from './guard.js';
+import { parseScoreCardArgs, type ScoreCardArgs } from './scoreCardArgs.js';
+import { buildKanonScoreCommand } from '../bot/commands/scoreArgs.js';
 import { updateDb, nowIso, MAX_TOOL_LOGS } from '../store.js';
 import { loadRegistry, enabledBots, findBot, findCommand, availableCommands, internalCapabilitySupported, INTERNAL_CAPABILITIES } from './registry.js';
 import { normalizeCapabilityName } from './capabilityCatalog.js';
@@ -18,7 +18,7 @@ import { scoreStarRating } from '../osu/scoreMetrics.js';
 import { enrichScoreStarRatings } from '../osu/starRating.js';
 import type { OsuScore, OsuUser } from '../osu/types.js';
 import type { WuxinFallbackContext } from './wuxinFallback.js';
-import { describeFilters, isEmptyFilters } from '../osu/recommendFilters.js';
+import { describeFilters, isEmptyFilters, recommendFilterKey } from '../osu/recommendFilters.js';
 import type { RecommendFilters } from '../osu/recommendFilters.js';
 import { normalizePlayerName } from './playerName.js';
 export { normalizePlayerName } from './playerName.js';
@@ -33,12 +33,9 @@ import {
 } from './executor/pendingBotCalls.js';
 export { failureStickerFor, registerPendingBotCall, tryResolveBotResponse } from './executor/pendingBotCalls.js';
 
-// In-flight recommend executions keyed by
-// `${userId}:${username}:${normalizedRequestText}`. A model may emit two
-// recommend tool calls for the same request; the second call should share the
-// first result instead of re-running the engine and tripping the cooldown
-// mid-flight. Different filter requests from the same player must NOT share a
-// result, hence the request text is part of the key.
+// Coalesce duplicate recommendations only within the same account, conversation,
+// requester, target and filters. Otherwise one call could consume the other's cooldown
+// or return maps selected under different constraints.
 const inFlightRecommends = new Map<string, Promise<Awaited<ReturnType<typeof executeInternalBotCommand>>>>();
 
 // ── Execute a single tool call ──
@@ -133,29 +130,6 @@ export function parseEmbeddedBpCommand(command: string): {
       explicit: true,
       single: startRank === endRank,
       compact: /^[!/]?bs\b/i.test(value),
-    },
-  };
-}
-
-export function parseBpSelectionFromUserText(text: string): {
-  selection?: BpQuerySelection;
-  error?: string;
-} {
-  const match = /BP\s*#?\s*(\d{1,3})(?:\s*(?:-|~|到|至)\s*(?:BP\s*#?\s*)?(\d{1,3}))?(?!\d)/iu.exec(
-    String(text || ''),
-  );
-  if (!match) return {};
-
-  const startRank = Number(match[1]);
-  const endRank = match[2] ? Number(match[2]) : startRank;
-  const rangeError = bpRangeValidationError(startRank, endRank);
-  if (rangeError) return { error: rangeError };
-  return {
-    selection: {
-      startRank,
-      endRank,
-      explicit: true,
-      single: startRank === endRank,
     },
   };
 }
@@ -432,35 +406,15 @@ async function executeToolCallInner(
         }
       }
 
-      const oIsBp = capability === 'bp';
-      const oHasBpRank = hasQueryParam(args, 'bp_rank') && !hasQueryParam(args, 'bp_start');
-      const oHasBpRange = hasQueryParam(args, 'bp_start') || hasQueryParam(args, 'bp_end');
-      const oBpSelection: BpQuerySelection | undefined = oIsBp
-        ? (oHasBpRank
-            ? resolveBpQuerySelection({ bp_rank: args.bp_rank, compact: args.compact })
-            : oHasBpRange
-              ? resolveBpQuerySelection({ bp_start: args.bp_start, bp_end: args.bp_end, compact: args.compact })
-              : (parseBpSelectionFromUserText(String(context.event?.text || '')).selection || resolveBpQuerySelection({})))
+      const oBpSelection = capability === 'bp' || capability === 'bp_range'
+        ? resolveBpQuerySelection(args)
         : undefined;
 
-      const recommendRequestText = String(context.event?.text || '')
-        .trim()
-        .toLowerCase()
-        .replace(/\s+/g, ' ');
+      const filters = args.filters as RecommendFilters | undefined;
       const recommendKey = capability === 'recommend'
-        ? `${String(context.event?.userId || 'anon')}:${String(oUsername || '').trim().toLowerCase()}:${recommendRequestText}`
+        ? JSON.stringify([context.selfQq, context.groupId, userId, context.event?.atTargets, oUsername, recommendFilterKey(filters)])
         : '';
       const pendingRecommend = recommendKey ? inFlightRecommends.get(recommendKey) : undefined;
-
-      if (capability === 'recommend' && context.sendMessage && context.event && !pendingRecommend) {
-        try {
-          await context.sendMessage(context.event, '（正在翻同分段玩家的成绩单…可能要等半分钟）',
-            {originModule:'notice',...sourceDetails({module:'recommendation',operation:'progress_notice'},
-              {code:'recommendation_started',description:'推图工具已经开始查找候选成绩，发送查询进度。',audience:'requester'},context.event)});
-        } catch {
-          // Hint is non-fatal; the tool result still arrives through the loop.
-        }
-      }
 
       try {
         const internalBotId = ['yumu', 'kanon', 'hydrant', 'lazybot'].includes(String(args.bot || ''))
@@ -476,11 +430,7 @@ async function executeToolCallInner(
             oUsername || '',
             { ...context, toolArgs: args },
             oBpSelection,
-            capability === 'recommend'
-              ? { translateRecommendFilters: true }
-              : (capability === 'bp' || capability === 'bplist')
-                ? { enrichBpEstimates: true }
-                : undefined,
+            capability === 'bp' || capability === 'bplist' ? { enrichBpEstimates: true } : undefined,
           );
           if (recommendKey) inFlightRecommends.set(recommendKey, run);
           try {
@@ -533,7 +483,7 @@ async function executeToolCallInner(
             dataSource: result.dataSource || (capability === 'ppplus' || capability === 'skill' ? 'ppplus_skill_store' : 'osu_api'),
             renderer: result.renderer || (result.images.length > 0 ? 'yumu_image' : 'none'),
             command: capability,
-            args: { capability, ...(oBpSelection ? { bp_start: oBpSelection.startRank, bp_end: oBpSelection.endRank } : {}) },
+            args: { capability, ...(filters ? { filters } : {}), ...(oBpSelection ? { bp_start: oBpSelection.startRank, bp_end: oBpSelection.endRank } : {}) },
             success: true,
           }
         };
@@ -680,26 +630,11 @@ async function executeToolCallInner(
           error: 'bp_selector_on_non_bp_command',
         };
       }
-      const eventBpSelection = isBpCommand &&
-        !hasExplicitBpParams &&
-        !embeddedBpCommand.selection
-        ? parseBpSelectionFromUserText(String(context.event?.text || ''))
-        : {};
-      if (eventBpSelection.error) {
-        return {
-          toolCallId: toolCall.id,
-          ok: false,
-          content: eventBpSelection.error,
-          error: 'invalid_bp_range',
-        };
-      }
       const bpSelection = isBpCommand
         ? (
             hasExplicitBpParams
               ? resolveBpQuerySelection(args)
-              : embeddedBpCommand.selection ||
-                eventBpSelection.selection ||
-                resolveBpQuerySelection({})
+              : embeddedBpCommand.selection || resolveBpQuerySelection({})
           )
         : undefined;
       const fullCommand = [
@@ -1019,7 +954,7 @@ export interface InternalPlayerTarget {
 export interface InternalBotCommandResult {
   content: string;
   images?: string[];
-  renderer?: 'wuxin_card';
+  renderer?: 'wuxin_card' | 'yumu_image' | 'kanon_image' | 'none';
   dataSource?: string;
   failure?: boolean;
   /** Terminal deterministic reply: deliver verbatim, skip the LLM lead. */
@@ -1361,6 +1296,73 @@ export async function executeInternalBotCommand(...args: Parameters<typeof execu
   }
 }
 
+async function executeScoreCard(
+  user: OsuUser,
+  card: ScoreCardArgs,
+  context: { groupId?: string; userId: string },
+): Promise<InternalBotCommandResult> {
+  if (card.source === 'bp') {
+    const { getUserBestScores } = await import('../osu/api.js');
+    const { renderScoreCard } = await import('./render.js');
+    const { rank } = card;
+    const raw = await getUserBestScores(user.id, 'osu', rank);
+    const picked = Array.isArray(raw) ? raw[rank - 1] : null;
+    if (!picked) return { content: `${user.username} 没有 BP${rank} 的成绩。`, images: [] };
+    const [score] = (await enrichScoreStarRatings([picked], 'osu')).scores;
+    const rendered = await renderScoreCard(scoreForRenderer(score), user, rank);
+    if (!rendered) return { content: '成绩卡没画出来（渲染服务未连接）。', images: [] };
+    return { content: `已出图：${user.username} 的 BP${rank} 成绩卡`, images: [rendered.cqCode] };
+  }
+  if (card.source === 'bp_range') {
+    const { getUserBestScores } = await import('../osu/api.js');
+    const { renderBestScoresList } = await import('./render.js');
+    const { start, end } = card;
+    const raw = await getUserBestScores(user.id, 'osu', end);
+    const picked = (Array.isArray(raw) ? raw : []).slice(start - 1, end);
+    if (!picked.length) return { content: `${user.username} 没有 BP${start}-${end} 的成绩。`, images: [] };
+    const enriched = (await enrichScoreStarRatings(picked, 'osu')).scores;
+    const rendered = await renderBestScoresList(
+      user, enriched, buildBpListRenderOptions(enriched.map((_, index) => start + index), false),
+    );
+    if (!rendered) return { content: 'BP 列表图没画出来（渲染服务未连接）。', images: [] };
+    return { content: `已出图：${user.username} 的 BP${start}-${start + picked.length - 1} 列表`, images: [rendered.cqCode] };
+  }
+
+  const map = card.source === 'beatmap_score' ? card : undefined;
+  const passed = card.source === 'recent_pass';
+  const command = map
+    ? buildKanonScoreCommand({ username: user.username, scoreBeatmapId: map.beatmapId, scoreMods: map.mods }, user.username)
+    : `${passed ? '!pr' : '!re'} ${user.username}`;
+  const { hasLocalEndpoint, callLocalBot } = await import('./localBridge.js');
+  if (hasLocalEndpoint('kanon')) {
+    const producer = { module: 'local_bot', operation: 'score_image', producer: 'kanon' };
+    try {
+      const reply = await callLocalBot('kanon', command, {
+        groupId: context.groupId || '770099', userId: String(context.userId),
+        nickname: 'WuxinBridge', atTargets: [],
+      }, 60_000);
+      if (reply?.images?.length) {
+        recordMessageProducer({ ...producer, outcome: 'success' });
+        const label = map
+          ? `谱面成绩（BID ${map.beatmapId}${map.mods ? ' +' + map.mods.join('') : ''}）`
+          : passed ? '最近通过' : '最近游玩';
+        return { content: `已出图：${user.username} 的${label}卡片`, images: reply.images };
+      }
+    } catch {
+      recordMessageProducer({ ...producer, outcome: 'failed' });
+    }
+  }
+  const { executeWuxinFallback } = await import('./wuxinFallback.js');
+  return executeWuxinFallback({
+    user, capability: map ? 'score' : 'recent',
+    beatmapId: map?.beatmapId, scoreMods: map?.mods,
+    fallback: {
+      sourceBot: 'kanon', reason: 'failed', requested: card.source,
+      recentSource: passed ? 'recent_pass' : 'recent_play',
+    },
+  });
+}
+
 async function executeInternalBotCommandInner(
   botId: string,
   commandName: string,
@@ -1369,12 +1371,11 @@ async function executeInternalBotCommandInner(
     db: any; userId: string; groupId?: string; event?: any; isOwner?: boolean; beatmapId?: number;
     /** Score-command filter; undefined queries the best score across all mods. */
     scoreMods?: string[];
-    /** 原始工具参数：compare_skill 的 left/right、beatmap_skill 的 mods 从这里取。 */
+    /** 经过校验的工具参数，包括推图的 filters、对比的 left/right 和谱面分析的 mods。 */
     toolArgs?: Record<string, any>;
   },
   bpSelection?: BpQuerySelection,
   options?: {
-    translateRecommendFilters?: boolean;
     enrichBpEstimates?: boolean;
     /** Request-scoped: the caller already attempted a local bridge for THIS
      *  top-level request with this bot id (quickRouter bridge #1). The recent
@@ -1416,6 +1417,32 @@ async function executeInternalBotCommandInner(
     };
   }
 
+  // Both players are explicit. Resolve them independently of the requester's
+  // own binding, using the same group-scoped name lookup as single-player tools.
+  if (commandName === 'compare_skill' || commandName === 'skill_compare_image') {
+    const [left, right] = parseComparisonPlayers(context.toolArgs || {});
+    const extra = {
+      nickname: String(context.event?.nickname || ''),
+      atTargets: context.event?.atTargets,
+      groupId: context.groupId,
+    };
+    const leftTarget = resolveInternalPlayerTarget(db, String(userId), left, extra);
+    const rightTarget = resolveInternalPlayerTarget(db, String(userId), right, extra);
+    if (!leftTarget || !rightTarget) throw new Error('无法解析要对比的两个玩家，请提供双方的 osu! 用户名。');
+    const [a, b] = await Promise.all([loadInternalOsuUser(leftTarget), loadInternalOsuUser(rightTarget)]);
+    if (!a || !b) throw new Error('找不到要对比的玩家，请核对双方的 osu! 用户名。');
+    if (a.id === b.id) throw new Error('请选择两个不同的玩家再对比。');
+    if (commandName === 'compare_skill') {
+      const { runSkillCompareText } = await import('./skillToolText.js');
+      return runSkillCompareText(a.id, b.id);
+    }
+    const { renderPlayerSkillComparison } = await import('./playerSkillProfile.js');
+    const rendered = await renderPlayerSkillComparison(a.id, b.id, 50);
+    if (!rendered) return { content: '对比图没画出来（渲染服务未连接）。', images: [] };
+    return { content: `已出图：${a.username} vs ${b.username} 的技能对比卡`, images: [rendered.cqCode] };
+  }
+
+  const card = commandName === 'score_image' ? parseScoreCardArgs(context.toolArgs || {}) : undefined;
   const resolution = resolveInternalPlayerTargetDetailed(db, userId, username, {
     nickname: String(context.event?.nickname || ''),
     atTargets: context.event?.atTargets,
@@ -1456,6 +1483,7 @@ async function executeInternalBotCommandInner(
     }
     throw new Error(`找不到 osu! 用户 "${requestedPlayer}"。`);
   }
+  if (card) return executeScoreCard(user, card, context);
   if (options?.fallback) {
     const {executeWuxinFallback} = await import('./wuxinFallback.js');
     return executeWuxinFallback({user,capability:commandName,fallback:options.fallback,bpSelection,
@@ -1516,7 +1544,10 @@ async function executeInternalBotCommandInner(
               // must remain visible instead of being silently omitted.
             }
             return {
+              dataSource: bridgeBot,
+              renderer: bridgeReply.images.length ? (bridgeBot === 'kanon' ? 'kanon_image' : 'yumu_image') : 'none',
               content: [
+                '最近成绩来源：' + (bridgeBot === 'kanon' ? 'Kanon' : '雨沐'),
                 bridgeReply.text || `${user.username} 最近一次 osu! 成绩：`,
                 `结构化谱面标识（PP 见上方成绩卡）：${identityLine}`,
               ].join('\n'),
@@ -1695,104 +1726,6 @@ async function executeInternalBotCommandInner(
       }
     }
 
-    case 'compare_skill': {
-      const { runSkillCompareText } = await import('./skillToolText.js');
-      const toolArgs = (context.toolArgs || {}) as Record<string, any>;
-      const leftName = String(toolArgs.left || '').trim();
-      const rightName = String(toolArgs.right || '').trim();
-      if (!leftName || !rightName) throw new Error('compare_skill 需要 left 和 right 两个玩家名。');
-      const extra = {
-        nickname: String(context.event?.nickname || ''),
-        atTargets: context.event?.atTargets,
-        groupId: context.groupId,
-      };
-      const leftTarget = resolveInternalPlayerTarget(db, String(userId), leftName, extra);
-      const rightTarget = resolveInternalPlayerTarget(db, String(userId), rightName, extra);
-      if (!leftTarget || !rightTarget) throw new Error('无法解析要对比的两个玩家：' + leftName + ' / ' + rightName);
-      const [leftUser, rightUser] = await Promise.all([
-        loadInternalOsuUser(leftTarget),
-        loadInternalOsuUser(rightTarget),
-      ]);
-      if (leftUser.id === rightUser.id) throw new Error('请选择两个不同的玩家再对比。');
-      return await runSkillCompareText(leftUser.id, rightUser.id);
-    }
-
-    case 'score_image': {
-      const toolArgs = (context.toolArgs || {}) as Record<string, any>;
-      const source = String(toolArgs.source || 'bp');
-      const bridgeScore = async (commands: string[]) => {
-        const { hasLocalEndpoint, callLocalBot } = await import('./localBridge.js');
-        if (!hasLocalEndpoint('kanon')) return null;
-        for (const command of commands) {
-          try {
-            const reply = await callLocalBot('kanon', command, {
-              groupId: context.groupId || '770099',
-              userId: String(userId),
-              nickname: 'WuxinBridge',
-              atTargets: [],
-            }, 60_000);
-            if (reply && Array.isArray(reply.images) && reply.images.length > 0) {
-              recordMessageProducer({module:'local_bot',operation:'score_image',producer:'kanon',outcome:'success'});
-              return reply;
-            }
-          } catch {
-            recordMessageProducer({module:'local_bot',operation:'score_image',producer:'kanon',outcome:'failed'});
-          }
-        }
-        return null;
-      };
-
-      if (source === 'recent_play' || source === 'recent_pass' || source === 'beatmap_score') {
-        const beatmapId = Number(toolArgs.beatmap_id || context.beatmapId || 0);
-        if (source === 'beatmap_score' && !beatmapId) throw new Error('画某谱面成绩需要 beatmap_id');
-        const commands = source === 'beatmap_score'
-          ? [`!score ${user.username} #${beatmapId}`]
-          : source === 'recent_pass'
-            ? [`!pr ${user.username}`]
-            : [`!re ${user.username}`];
-        const bridged = await bridgeScore(commands);
-        if (bridged) {
-          return {
-            content: `已出图：${user.username} 的${source === 'beatmap_score' ? '谱面成绩' : source === 'recent_pass' ? '最近通过' : '最近游玩'}卡片`,
-            images: bridged.images,
-          };
-        }
-        const {executeWuxinFallback} = await import('./wuxinFallback.js');
-        return executeWuxinFallback({user,capability:source==='beatmap_score' ? 'score' : 'recent',
-          beatmapId,fallback:{sourceBot:'kanon',reason:'failed',
-            recentSource:source==='recent_pass' ? 'recent_pass' : 'recent_play',requested:source}});
-      }
-
-      if (source === 'bp_range') {
-        const { getUserBestScores } = await import('../osu/api.js');
-        const { renderBestScoresList } = await import('./render.js');
-        const start = Math.max(1, Number(toolArgs.bp_start || 1));
-        const end = Math.max(start, Number(toolArgs.bp_end || 10));
-        const raw = await getUserBestScores(user.id, 'osu', end);
-        const picked = (Array.isArray(raw) ? raw : []).slice(start - 1, end);
-        if (!picked.length) return { content: `${user.username} 没有 BP${start}-${end} 的成绩。`, images: [] };
-        const enriched = (await enrichScoreStarRatings(picked, 'osu')).scores;
-        const rendered = await renderBestScoresList(
-          user,
-          enriched,
-          buildBpListRenderOptions(enriched.map((_, index) => start + index), Boolean(toolArgs.compact)),
-        );
-        if (!rendered) return { content: 'BP 列表图没画出来（渲染服务未连接）。', images: [] };
-        return { content: `已出图：${user.username} 的 BP${start}-${end} 列表`, images: [rendered.cqCode] };
-      }
-
-      const { getUserBestScores } = await import('../osu/api.js');
-      const { renderScoreCard } = await import('./render.js');
-      const rank = Math.max(1, Number(toolArgs.bp_rank || 1));
-      const raw = await getUserBestScores(user.id, 'osu', rank);
-      const picked = Array.isArray(raw) ? raw[rank - 1] : null;
-      if (!picked) return { content: `${user.username} 没有 BP${rank} 的成绩。`, images: [] };
-      const [score] = (await enrichScoreStarRatings([picked], 'osu')).scores;
-      const rendered = await renderScoreCard(scoreForRenderer(score), user, rank);
-      if (!rendered) return { content: '成绩卡没画出来（渲染服务未连接）。', images: [] };
-      return { content: `已出图：${user.username} 的 BP${rank} 成绩卡`, images: [rendered.cqCode] };
-    }
-
     case 'player_card_image': {
       const { renderPlayerInfo, renderCompactInfoCard } = await import('./render.js');
       const recent = await (async () => {
@@ -1837,26 +1770,6 @@ async function executeInternalBotCommandInner(
       return { content: `已出图：${user.username} 的技能画像卡`, images: [rendered.cqCode] };
     }
 
-    case 'skill_compare_image': {
-      const toolArgs = (context.toolArgs || {}) as Record<string, any>;
-      const leftName = String(toolArgs.left || '').trim();
-      const rightName = String(toolArgs.right || '').trim();
-      if (!leftName || !rightName) throw new Error('对比图需要 left 和 right 两个玩家名');
-      const extra = {
-        nickname: String(context.event?.nickname || ''),
-        atTargets: context.event?.atTargets,
-        groupId: context.groupId,
-      };
-      const leftTarget = resolveInternalPlayerTarget(db, String(userId), leftName, extra);
-      const rightTarget = resolveInternalPlayerTarget(db, String(userId), rightName, extra);
-      if (!leftTarget || !rightTarget) throw new Error('无法解析要对比的两个玩家');
-      const [leftUser, rightUser] = await Promise.all([loadInternalOsuUser(leftTarget), loadInternalOsuUser(rightTarget)]);
-      const { renderPlayerSkillComparison } = await import('./playerSkillProfile.js');
-      const rendered = await renderPlayerSkillComparison(leftUser.id, rightUser.id, 50);
-      if (!rendered) return { content: '对比图没画出来（渲染服务未连接）。', images: [] };
-      return { content: `已出图：${leftUser.username} vs ${rightUser.username} 的技能对比卡`, images: [rendered.cqCode] };
-    }
-
     case 'recent_skill_image': {
       const { renderPlayerRecentSkillProfile } = await import('./playerRecentSkillProfile.js');
       try {
@@ -1890,27 +1803,14 @@ async function executeInternalBotCommandInner(
         };
       }
 
-      // Natural-language filters are translated by a dedicated L2 model into a
-      // canonical statement, then parsed deterministically. Only the LLM tool
-      // path enables this; quick routes (`!推荐` etc.) stay unfiltered.
-      let filters: RecommendFilters | undefined;
-      let filterStatement = '';
-      if (options?.translateRecommendFilters) {
-        const { translateRecommendFilters } = await import('../osu/recommendFilters.js');
-        const translated = await translateRecommendFilters(String(context.event?.text || ''), db);
-        if (!translated.ok) {
-          throw new Error(translated.reason || '没听懂你要的筛选条件，暂时没法按这个条件推图。');
-        }
-        filters = translated.filters;
-        filterStatement = translated.statement || describeFilters(translated.filters);
-      }
-
+      // Only the validated tool arguments carry filters. Quick commands
+      // without these arguments keep their existing unfiltered behavior.
+      const filters: RecommendFilters | undefined = context.toolArgs?.filters;
       const exclude = loadRecommendHistory(db, user.id);
       const result = await recommendForPlayer(target, db, {
         count: 3,
         excludeBeatmapsetIds: exclude,
         filters,
-        filterStatement: filterStatement || undefined,
       });
       if (!result.ok) {
         throw new Error(result.reason || '暂时推不了图。');

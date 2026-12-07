@@ -33,6 +33,14 @@ assert.equal(osuCapabilityForToolCall(normalized), 'score_image');
 
 const scoreImage = imageTools.find((tool) => tool.function.name === 'osu_send_score_card');
 assert.deepEqual(scoreImage.function.parameters.required, ['source'], 'score_image 必须指定 source');
+for (const name of ['osu_compare_skill', 'osu_send_skill_compare_card']) {
+  const tool = [...textTools, ...imageTools].find(entry => entry.function.name === name);
+  assert.deepEqual(tool.function.parameters.required, ['left', 'right']);
+  assert.equal(Object.hasOwn(tool.function.parameters.properties, 'username'), false);
+}
+const scoreMods = new RegExp(scoreImage.function.parameters.properties.mods.pattern);
+assert.ok(['NM', 'HDDA', '+DT', '4K'].every(value => scoreMods.test(value)));
+assert.ok(!scoreMods.test('HDD'));
 assert.deepEqual(
   scoreImage.function.parameters.properties.source.enum,
   ['bp', 'bp_range', 'recent_play', 'recent_pass', 'beatmap_score'],

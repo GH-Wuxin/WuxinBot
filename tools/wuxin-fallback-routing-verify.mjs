@@ -24,7 +24,10 @@ wss.on('connection',socket=>socket.on('message',data=>{
   const message=JSON.parse(String(data));if(message.post_type!=='message')return;
   bridgeEvents.push(message);
   if(bridgeMode==='drop')return socket.close();
-  socket.send(JSON.stringify({action:'send_msg',params:{message:'Original fixture panel'},echo:'fixture'}));
+  const reply = bridgeMode === 'image'
+    ? [{ type: 'image', data: { file: 'https://fixture.invalid/score.png' } }]
+    : 'Original fixture panel';
+  socket.send(JSON.stringify({action:'send_msg',params:{message:reply},echo:'fixture'}));
 }));
 const user={id:707,username:'Bound Player',country_code:'CN',statistics:{pp:4321,play_count:100,hit_accuracy:97,grade_counts:{ss:7,ssh:2,s:10,sh:3,a:23}}};
 const score=(id,extra={})=>({id,user_id:707,passed:true,rank:'A',pp:100+id,accuracy:.97,max_combo:500,mods:[],
@@ -50,7 +53,11 @@ globalThis.fetch=async(input,options={})=>{
   if(/\/scores\/recent$/.test(url.pathname))return json(recentMode==='empty' ? [] : recent.slice(0,Number(url.searchParams.get('limit'))));
   if(/\/scores\/best$/.test(url.pathname))return json(Array.from({length:Number(url.searchParams.get('limit'))},(_,i)=>score(i+1)));
   const specific=/\/beatmaps\/(\d+)\/scores\/users\/707$/.exec(url.pathname);
-  if(specific)return Number(specific[1])===99999 ? json({},404) : json({score:score(Number(specific[1])-10000,{mods:url.searchParams.getAll('mods[]')})});
+  if(specific) {
+    const bid = Number(specific[1]);
+    const mods = bid === 10012 ? ['DT'] : bid === 10013 ? [{ acronym: 'CL' }] : url.searchParams.getAll('mods[]');
+    return bid === 99999 ? json({},404) : json({score:score(bid-10000,{mods})});
+  }
   if(/\/attributes$/.test(url.pathname))return json({attributes:{star_rating:6.7}});
   throw Error('Unexpected API path '+url.pathname);
 };
@@ -106,20 +113,105 @@ try {
   const absent=await invoke('!re #99');
   check('empty source returns failure image without substituting data',()=>{assert.match(absent.content,/没有第 99 条/);verifyImage(absent.sent);});
   const toolContext={db,userId:'10001',groupId:'991337',event:{type:'group',userId:'10001',groupId:'991337',text:'draw recent pass'}};
+  const card = args => executeToolCall({
+    id: 'card-' + ++seq, type: 'function',
+    function: { name: 'osu_send_score_card', arguments: JSON.stringify({ username: 'Bound Player', ...args }) },
+  }, toolContext);
+  const map = { source: 'beatmap_score', beatmap_id: 10011 };
+  const beforeInvalid = [requests.length, bridgeEvents.length];
+  for (const invalid of [{}, { capability: 'bp' }, { source: 'invalid' }, { source: 'bp' }, { source: 'bp_range', bp_end: 7 },
+    { beatmap_id: 10011 }, { ...map, mods: 'HDNM' }, { source: 'recent_pass', mods: 'DT' }]) {
+    const result = await card(invalid);
+    assert.equal(result.ok, false);
+    assert.equal(result.images?.length || 0, 0);
+  }
+  await assert.rejects(executeInternalBotCommand('kanon', 'score_image', '', {
+    db, userId: '10001', toolArgs: { beatmap_id: 10011 },
+  }), /source/);
+  check('invalid card requests never query BP1 or send a bridge command', () => {
+    assert.deepEqual([requests.length, bridgeEvents.length], beforeInvalid);
+  });
+  // No external renderer is connected in this fixture. Check the actual
+  // requested ranks at the osu! API boundary, before the render step.
+  for (const [args, limit] of [[{ source: 'bp', bp_rank: 17 }, 17],
+    [{ source: 'bp_range', bp_start: 22, bp_end: 37 }, 37]]) {
+    const start = requests.length;
+    await card(args);
+    const best = requests.slice(start).filter(r => r.url.pathname.endsWith('/scores/best'));
+    check('BP card uses requested limit ' + limit, () => {
+      assert.deepEqual(best.map(r => Number(r.url.searchParams.get('limit'))), [limit]);
+    });
+  }
+  const range = await executeToolCall({
+    id: 'text-range', type: 'function',
+    function: { name: 'osu_get_best_scores', arguments: JSON.stringify({ username: 'Bound Player', bp_start: 11, bp_end: 30 }) },
+  }, toolContext);
+  check('text BP range uses the requested ranks instead of defaulting to the first ten', () => {
+    assert.equal(range.ok, true, range.error);
+    assert.ok(range.content.includes('BP11-30') && range.content.includes('BID 10011') && range.content.includes('BID 10030'));
+    assert.ok(!range.content.includes('BID 10001 '));
+  });
+  bridgeMode = 'image';
+  for (const [args, expected] of [
+    [{ ...map, mods: 'hdda' }, '!score Bound Player #10011 +HDDA'],
+    [{ ...map, mods: '+DT' }, '!score Bound Player #10011 +DT'],
+    [{ ...map, mods: 'NM' }, '!score Bound Player #10011 +NM'],
+    [map, '!score Bound Player #10011'],
+    [{ source: 'recent_play' }, '!re Bound Player'],
+    [{ source: 'recent_pass' }, '!pr Bound Player'],
+  ]) {
+    const result = await card(args);
+    check('Kanon receives ' + expected, () => {
+      assert.equal(result.ok, true, result.error);
+      assert.equal(bridgeEvents.at(-1).raw_message, expected);
+      assert.deepEqual(result.images, ['[CQ:image,file=https://fixture.invalid/score.png]']);
+    });
+  }
+  bridgeMode = 'drop';
+  for (const [args, expected] of [
+    [{ ...map, mods: 'HDDA' }, ['DA', 'HD']],
+    [{ ...map, mods: 'DT' }, ['DT']],
+    [map, []],
+    [{ ...map, beatmap_id: 10013, mods: 'NM' }, ['NM']],
+  ]) {
+    const start = requests.length;
+    const result = await card(args);
+    check('fallback keeps ' + (args.mods || 'unrestricted') + ' filter and renders the requested map', () => {
+      assert.equal(result.ok, true, result.content);
+      const scores = requests.slice(start).filter(r => r.url.pathname.includes('/scores/users/'));
+      assert.equal(scores.length, 1);
+      assert.equal(scores[0].url.pathname, '/api/v2/beatmaps/' + args.beatmap_id + '/scores/users/707');
+      assert.deepEqual(scores[0].url.searchParams.getAll('mods[]'), expected);
+      assert.ok(result.content.includes('BID ' + args.beatmap_id));
+      verifyImage(result.images);
+    });
+  }
+  const wrong = await card({ ...map, beatmap_id: 10012, mods: 'HD' });
+  check('a mismatched fallback result cannot be delivered as a matching score', () => {
+    assert.equal(wrong.ok, false);
+    assert.equal(wrong.final, true);
+    assert.ok(wrong.content.includes('无法确认') && wrong.content.includes('+HD'));
+  });
   const call={id:'fixture-tool',type:'function',function:{name:'query_osu',arguments:JSON.stringify({capability:'score_image',username:'Bound Player',source:'recent_pass'})}};
   // Inject a terminal error through a fresh user (avoids prior recent cache).
   const tool=await executeToolCall({...call,function:{...call.function,arguments:JSON.stringify({capability:'score_image',username:'Bound Player',source:'beatmap_score',beatmap_id:99999})}},toolContext);
   check('tool retains failure image and terminal metadata',()=>{assert.equal(tool.ok,false);assert.equal(tool.final,true);assert.equal(tool.metadata.renderer,'wuxin_card');verifyImage(tool.images);});
   const required={toolName:'query_osu',args:{capability:'score_image',username:'Bound Player',source:'beatmap_score',beatmap_id:99999}};
   const loop=await runToolLoop(async()=>{throw Error('Failure must not call LLM');},{...toolContext,messages:[],tools:[],requiredTool:required,deliverDirectContent:true});
-  check('terminal tool-loop failure delivers image without LLM or retry',()=>{assert.equal(loop.toolCallsMade,1);verifyImage(loop.images);assert.match(loop.directContent,/没有 BID 99999/);});
+  const verifyFailure = result => {
+    verifyImage(result.images);
+    assert.equal(result.directContent, '');
+    assert.equal(result.notice?.kind, 'tool_status');
+    assert.match(result.notice.facts, /没有 BID 99999/);
+  };
+  check('terminal tool-loop failure hands the image and facts to the reply handler',()=>{assert.equal(loop.toolCallsMade,1);verifyFailure(loop);});
   let modelCalls=0,toolCalls=0;
   const planned=await runToolLoop(async()=>{
     modelCalls++;assert.equal(modelCalls,1,'No follow-up generation after a terminal failure');
     return {text:'',usage:{},raw:{choices:[{message:{content:'',tool_calls:[call]},finish_reason:'tool_calls'}]}};
   },{...toolContext,messages:[],tools:[{type:'function',function:{name:'query_osu',description:'fixture',parameters:{type:'object',properties:{}}}}],
     evidenceRequirement:required,executeToolCallFn:async()=>{toolCalls++;return tool;}});
-  check('model-selected failure delivers image without evidence retry',()=>{assert.equal(toolCalls,1);assert.equal(modelCalls,1);verifyImage(planned.images);assert.match(planned.directContent,/没有 BID 99999/);});
+  check('model-selected failure delivers image without evidence retry',()=>{assert.equal(toolCalls,1);assert.equal(modelCalls,1);verifyFailure(planned);});
   console.log(`PASS ${checks} real-routing/transport/render checks`);
 } finally {
   globalThis.fetch=realFetch;

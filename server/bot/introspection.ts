@@ -73,12 +73,27 @@ export function inspectCapabilities(db: any, event: any, args: any = {}) {
     const features = all.filter(item => item.id.startsWith('feature.'));
     const tools = all.filter(item => item.id.startsWith('tool.'));
     const commands = all.filter(item => item.kind === 'command');
-    return {ok:true,view:'overview',version,total:all.length,
-      features:features.map(({description,entry,state}) => ({description,entry,state})),
-      dataQueries:tools.map(({description,state}) => ({description:description.slice(0,100),state})),
-      commands:{count:commands.length,examples:commands.slice(0,5).map(({description,entry,state}) => ({description:description.slice(0,80),entry,state}))},
-      detail:'主要功能可据此回答，无需遍历指令表；用户需要全部指令时用 view=entries、offset 分页，具体功能可用 query 或 id 查询。',
-      boundary:'仅描述当前会话可见的能力和状态，不授予执行权限。'};
+    const overview = {
+      ok: true, view: 'overview', version, total: all.length,
+      features: features.map(({description,entry,state}) => ({description,entry,state})),
+      dataQueries: tools.map(({description,state}) => ({description:description.slice(0,100),state})),
+      commands: {count:commands.length,examples:commands.slice(0,5).map(({description,entry,state}) => ({description:description.slice(0,80),entry,state}))},
+      detail: '用 view=entries、offset 分页查看全部条目，或用 query、id 查询详情。',
+      boundary: '仅描述当前会话可见的能力和状态，不授予执行权限。',
+    };
+    // Leave room for the result envelope as new capabilities are registered.
+    // Preserve every query's availability before sacrificing descriptions.
+    while (JSON.stringify(overview).length >= 3800 && overview.commands.examples.length) {
+      overview.commands.examples.pop();
+    }
+    if (JSON.stringify(overview).length >= 3800) {
+      overview.dataQueries = tools.map(({description,state}) => ({description:description.slice(0,40),state}));
+    }
+    if (JSON.stringify(overview).length >= 3800) {
+      return {ok:true,view:'overview',version,total:all.length,detail:overview.detail,
+        counts:{features:features.length,dataQueries:tools.length,commands:commands.length}};
+    }
+    return overview;
   }
   const query=String(args.query||'').trim().slice(0,80).toLowerCase();
   const filtered=all.filter(item=>(!args.id||item.id===args.id)&&(!query||`${item.id} ${item.description} ${item.entry}`.toLowerCase().includes(query)));

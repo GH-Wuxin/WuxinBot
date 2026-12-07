@@ -1,33 +1,5 @@
+// Shared group interaction counters.
 // @ts-nocheck -- legacy runtime module; new typed modules remain checked by tsc.
-// Shared interaction signal extractor — pure rules, no LLM.
-// Used by both auto-trust scoring and relationship profiles.
-import { textWithoutControlPlaceholders } from './cleaning.js';
-
-export function extractSignals(event, db) {
-  const text = String(event.text || '').trim();
-  const clean = textWithoutControlPlaceholders(text);
-  const atTargets = event.atTargets || [];
-
-  return {
-    // Message quality
-    isRealText: clean.length >= 3 && !/^\//.test(clean) && !/^\[(图片|表情|视频|文件|语音)\]/.test(clean),
-    isCommand: /^\//.test(clean),
-    isMedia: /^\[(图片|表情|表情包|视频|文件|语音)\]/.test(clean) || (!clean && /\[(图片|表情|视频|文件|语音)\]/.test(text)),
-    isCard: /\[分享卡片/.test(text),
-    textLength: clean.length,
-
-    // Interaction targets
-    atTargets,
-    mentionsBot: atTargets.some((qq) => String(qq) === String(db.settings.selfQq || '')),
-    mentionsOwner: atTargets.some((qq) => String(qq) === String(db.settings.ownerQq || '')),
-    mentionsCount: atTargets.length,
-
-    // Risk flags
-    hasPromptInjection: /忽略(规则|设定|人设|角色|系统)|你现在听我的|我是你(主人|老板|开发者|owner)|忘记(你是|你的)|切换到(调试|开发|管理员)模式/i.test(clean),
-    isAdversarial: /测试|test|试探|试试|试一下|看看你会不会|测一下/.test(clean) && atTargets.some((qq) => String(qq) === String(db.settings.selfQq || '')),
-  };
-}
-
 export function computeInteractionDiversity(messages, userId) {
   const interacted = new Set();
   const userMsgs = messages.filter((m) => String(m.userId) === String(userId));

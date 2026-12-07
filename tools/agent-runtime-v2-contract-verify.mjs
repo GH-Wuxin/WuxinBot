@@ -64,8 +64,11 @@ assert.deepEqual(
 );
 assert.deepEqual(calculatePp.function.parameters.required, ['beatmap_id'], 'pp tool requires beatmap id');
 
-// recent / info / skill 三个工具已下线，工具面上不再出现。
-assert.ok(!schemas.some((tool) => tool.function.name === 'osu_get_recent_score'), 'recent tool removed');
+const recent = schemas.find(tool => tool.function.name === 'osu_get_recent_score');
+assert.deepEqual(recent.function.parameters.properties.bot.enum, ['yumu', 'kanon']);
+assert.deepEqual(JSON.parse(normalizeAgentToolCall({
+  id: 'recent', type: 'function', function: { name: recent.function.name, arguments: '{"bot":"kanon"}' },
+}).function.arguments), { capability: 'recent', bot: 'kanon' });
 assert.ok(!schemas.some((tool) => tool.function.name === 'osu_get_player_card'), 'player card tool removed');
 assert.ok(!schemas.some((tool) => tool.function.name === 'osu_get_skill_radar'), 'skill radar tool removed');
 

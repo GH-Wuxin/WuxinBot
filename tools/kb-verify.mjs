@@ -2,8 +2,8 @@
 //
 // Covers the ten hard gates from the implementation plan plus:
 // - TS-vs-Python golden BM25 comparison (tokenizer/df/idf/score/tie-break)
-// - 62 deterministic route scenarios (Calibration/Holdout/Adversarial/Manual)
-// - A1 strict legacy-prompt equivalence (byte-for-byte)
+// - historical routing calibration (offline only)
+// - prompt snapshots and explicit model-selected retrieval
 // - CommandVerifier freshness for every wuxin_self commandExample
 // - A8 query-builder invariants, A6 prompt-budget invariants, A9 quote guard
 //
@@ -43,7 +43,6 @@ console.log(`[kb] built ${buildReport.docCounts.wuxin_self}/${buildReport.docCou
 
 const {
   resetKbForTests,
-  retrieveKnowledgeForPrompt,
   decideKbEnabled,
   buildKbQueryText,
   kbTokenize,
@@ -54,7 +53,7 @@ const {
 } = await import('../server/bot/knowledgeBase.ts');
 const { toPromptBlocks, formatPromptKnowledgeBlocks, routeCollections, KB_TOTAL_TEXT_BUDGET } = await import('../server/bot/kbPrompt.ts');
 const { flagCommunityQuotes } = await import('../server/bot/kbQuoteGuard.ts');
-const { routeForText } = await import('../server/bot/kbRoute.ts');
+const { routeForText, retrieveKnowledgeForPrompt } = await import('./kb-legacy-routing.ts');
 const { ensureStore, updateDb, readDb } = await import('../server/store.ts');
 const { buildPrompt } = await import('../server/bot/prompt.ts');
 const { matchQuickCommand } = await import('../server/bot/quickRouter.ts');
@@ -147,7 +146,7 @@ resetKbForTests();
   check(before === after, 'g2 osu_analysis zero load (statuses unchanged)', `before=${before} after=${after}`);
 }
 
-// ── Gate 2: A1 strict legacy equivalence (KB disabled) ──
+// A disabled knowledge base must match the reviewed prompt snapshots.
 
 updateDb(fixtureDbSetup);
 {
@@ -172,7 +171,7 @@ updateDb(fixtureDbSetup);
       console.error(`  A1 mismatch: ${id}`);
     }
   }
-  check(ok, 'g1 KB disabled prompt byte-identical to legacy fixture');
+  check(ok, 'g1 knowledge disabled matches reviewed prompt snapshots');
 }
 
 // ── Gate 3: deterministic routing (scenario set) ──
@@ -347,6 +346,32 @@ resetKbForTests();
     'g5 capability overview uses owner audience summary',
     JSON.stringify(capOwner.blocks.map((b) => b.documentId)),
   );
+}
+
+// Exercise the live interface independently of the historical routing scenarios.
+{
+  const { conversationReferenceTools } = await import('../server/bot/referenceTools.ts');
+  const base = readDb();
+  const enabled = { ...base, settings: { ...base.settings, tokenSavingMode: false, kb: enabledSettings } };
+  const disabled = { ...enabled, settings: { ...enabled.settings, kb: { ...enabledSettings, enabled: false } } };
+  const event = fixtureEvent('read', '把“AR是什么”翻译成英文');
+  const group = { groupId: event.groupId, name: 'KBTest' };
+  const policy = { policy: 'normal', attentionLevel: 3, allowCommands: true };
+  const first = db => buildPrompt(db, group, event, policy)[0].content;
+  check(first(enabled) === first(disabled), 'knowledge stays out of ordinary conversation until requested');
+  const toolFor = (db, turn) => conversationReferenceTools(db, turn).find(t => t.tool.function.name === 'read_local_knowledge');
+  const tool = toolFor(enabled, event);
+  check(Boolean(tool) && !toolFor(disabled, event), 'only offer the local lookup when enabled');
+  const call = (collection, query) => ({ id: 'read', function: { name: 'read_local_knowledge', arguments: JSON.stringify({ collection, query }) } });
+  const question = call('osu_domain', 'AR是什么');
+  const result = tool.execute(enabled, question);
+  check(result.ok && result.content.includes('AR'), 'explicit topic selection returns actual knowledge');
+  check(!tool.execute(disabled, question).ok, 'a disabled knowledge base revokes an earlier offer');
+  const owner = toolFor(enabled, { ...event, userId: enabled.settings.ownerQq });
+  const commands = call('wuxin_self', '/w config');
+  check(owner.execute(enabled, commands).content === tool.execute(enabled, commands).content,
+    'group-visible local documents remain public even when the owner asks');
+  check(!tool.execute(enabled, call('owner', 'config')).ok, 'the model cannot grant itself a private collection');
 }
 
 // ── Gate 6: rollout allowlist switches without restart ──

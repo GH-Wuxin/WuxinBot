@@ -43,6 +43,7 @@ async function main() {
     const db = structuredClone(original);
     db.settings.ownerQq = sanityOwnerQq;
     db.settings.selfQq = sanityBotQq;
+    db.settings.externalBotQqs = '10000009';
     db.settings.botNames = db.settings.botNames || 'Wuxin,小深,机器人,bot';
     db.settings.globalPaused = false;
     db.settings.onlyMentionMode = false;
@@ -147,25 +148,25 @@ async function main() {
     sent.length = 0;
     const externalBot = await processIncoming(event({
       userId: '10000009',
-      nickname: '串串bot',
+      nickname: '普通昵称',
       senderRole: 'admin',
       text: 'fetch failed？这bot是不是疯了'
     }), sendMessage);
     const afterExternalBot = readDb();
     const loggedExternalBot = afterExternalBot.messages.at(-1);
-    assert(externalBot.replied === false, 'external bot-like sender should be ignored');
+    assert(externalBot.replied === false, 'configured bot account should be ignored even after a rename');
     assert(String(externalBot.reason || '').includes('其他机器人'), 'external bot ignore reason should be explicit');
-    assert(loggedExternalBot?.inContext === false, 'external bot-like sender should not enter context');
+    assert(loggedExternalBot?.inContext === false, 'registered bot account should not enter context');
 
     sent.length = 0;
     const humanWithAiName = await processIncoming(event({
       userId: '10000010',
-      nickname: 'AI绘画爱好者',
+      nickname: '串串bot',
       text: '普通聊天消息'
     }), sendMessage);
     const loggedHumanWithAiName = readDb().messages.at(-1);
-    assert(!String(humanWithAiName.reason || '').includes('其他机器人'), 'human nickname containing AI should not be treated as a bot');
-    assert(loggedHumanWithAiName?.inContext !== false, 'human nickname containing AI should remain in context');
+    assert(!String(humanWithAiName.reason || '').includes('其他机器人'), 'a nickname cannot establish bot identity');
+    assert(loggedHumanWithAiName?.inContext !== false, 'human with a bot-like nickname should remain in context');
 
     sent.length = 0;
     const nakedSlash = await processIncoming(event({
@@ -201,7 +202,7 @@ async function main() {
       userId: sanityNormalUserQq,
       images: [{ type: 'image', url: 'https://example.com/a.jpg' }]
     });
-    assert(mimoDecision.shouldReply === true && !mimoDecision.visualLimitation, 'mimo visual request should enter vision path');
+    assert(mimoDecision.shouldReply === true, 'mimo visual request should enter the ordinary reply path');
 
     sent.length = 0;
     const deniedGroupAdd = await processIncoming(event({

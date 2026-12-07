@@ -11,6 +11,7 @@
 //   - executeInternalBotCommand('recommend') returns readable text + images
 // Exit 0 on all pass, non-zero on any failure.
 
+import strict from 'node:assert/strict';
 import http from 'node:http';
 import { createTestDataDir, assertNotProduction, productionDbSnapshot, verifyProductionDbUnchanged, cleanupTestDir } from './test-isolation.mjs';
 
@@ -41,6 +42,11 @@ const MAPS = [
   [1007, 7007, 'Eta Fixture', '6.3', { bpm: 165, ar: 9.7, version: 'Insane' }],
   [1008, 7008, 'Theta Fixture', '5.5', { bpm: 172, ar: 9.1, version: 'Hard' }],
   [1009, 7009, 'Iota Fixture', '5.0', { bpm: 160, ar: 8.5, version: 'DT-Fixture' }],
+  // The only known slow HD score ranks outside the first twelve candidates.
+  ...Array.from({ length: 14 }, (_, i) =>
+    [1100 + i, 7100 + i, 'HD Fixture ' + i, '6.0', {
+      bpm: i === 13 ? 125 : i === 12 ? undefined : 210, ar: 9, version: 'HD',
+    }]),
 ];
 
 const SETS = new Map();
@@ -161,6 +167,7 @@ for (let i = 1; i <= 12; i++) {
   BEST.set(uid, best([
     [uid, 1001, 299 + i, 'S'], [uid, 1002, 279 + i, 'S'], [uid, 1003, 259 + i, 'S'],
     [uid, 1007, 205, 'S'], [uid, 1008, 195, 'S'], [uid, 1009, 185, 'S', ['DT']],
+    ...(i === 1 ? Array.from({ length: 14 }, (_, j) => [uid, 1100 + j, 175, 'S', ['HD']]) : []),
   ]));
 }
 
@@ -185,8 +192,25 @@ function send(res, body, status = 200) {
 }
 
 let mockPort;
+const modelRequests = [];
+let selectedTool;
 const mockServer = http.createServer((req, res) => {
   const pathname = decodeURIComponent(new URL(req.url, `http://127.0.0.1:${mockPort}`).pathname);
+  if (pathname === '/v1/chat/completions') {
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => {
+      modelRequests.push(JSON.parse(body));
+      const call = modelRequests.length === 1 ? selectedTool : null;
+      send(res, {
+        id: 'fixture', model: 'fixture',
+        choices: [{ index:0, finish_reason:call ? 'tool_calls' : 'stop',
+          message:call ? {role:'assistant',content:'',tool_calls:[call]} : {role:'assistant',content:'我挑好了。'} }],
+        usage: {prompt_tokens:12, completion_tokens:5, total_tokens:17},
+      });
+    });
+    return;
+  }
 
   if (req.method === 'POST' && pathname === '/oauth/token') {
     return send(res, { access_token: 'fixture-token', expires_in: 86400, token_type: 'Bearer' });
@@ -231,6 +255,11 @@ const mockServer = http.createServer((req, res) => {
 
 await new Promise((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
 mockPort = mockServer.address().port;
+const nativeFetch = globalThis.fetch;
+globalThis.fetch = (input, init) => {
+  strict.equal(new URL(input.url || input).origin, 'http://127.0.0.1:' + mockPort);
+  return nativeFetch(input, init);
+};
 process.env.OSU_API_BASE_URL = `http://127.0.0.1:${mockPort}/api/v2`;
 process.env.OSU_TOKEN_URL = `http://127.0.0.1:${mockPort}/oauth/token`;
 console.log(`[mock] osu! API served on 127.0.0.1:${mockPort}`);
@@ -318,81 +347,71 @@ for (const [name, osuId] of [['[TST]Alpha', 10000001], ['BetaPlayer', 10000002]]
   assert(res.ok || (typeof res.reason === 'string' && res.reason.length > 0), label, `expected candidates or honest failure, got ${JSON.stringify(res).slice(0, 200)}`);
 }
 
-// ── 3. Engine: natural-language-style numeric filters (mod-adjusted) ──
+// ── 3. Engine: numeric filters after applying mods ──
 {
   const label = 'engine:filters';
-  const { parseRecommendStatement } = await import('../server/osu/recommendFilters.ts');
-  const statement = 'bpm<=180 9<ar<10.3';
-  const parsed = parseRecommendStatement(statement);
-  assert(parsed.ok, `${label}:parse`, JSON.stringify(parsed));
-  if (parsed.ok) {
-    const res = await recommendForPlayer({ kind: 'id', value: 10000001 }, db, {
-      count: 3,
-      excludeBeatmapsetIds: new Set(),
-      bypassCache: true,
-      filters: parsed.filters,
-      filterStatement: statement,
-    });
-    assert(res.ok, `${label}:ok`, `expected ok, got ${JSON.stringify(res).slice(0, 200)}`);
-    if (res.ok) {
-      const outOfRange = res.candidates.filter(
-        (c) => c.bpm > 180 + 0.01 || c.ar < 9 - 0.01 || c.ar > 10.3 + 0.01,
-      );
-      assert(outOfRange.length === 0, `${label}:values`, JSON.stringify(
-        outOfRange.map((c) => ({ title: c.title, bpm: c.bpm, ar: c.ar })),
-      ));
-    }
-    const impossible = await recommendForPlayer({ kind: 'id', value: 10000001 }, db, {
-      count: 3,
-      excludeBeatmapsetIds: new Set(),
-      bypassCache: true,
-      filters: parseRecommendStatement('bpm<=80').filters,
-      filterStatement: 'bpm<=80',
-    });
-    assert(
-      !impossible.ok && String(impossible.reason || '').includes('筛选条件'),
-      `${label}:empty-honest`,
-      `expected filtered honest failure, got ${JSON.stringify(impossible).slice(0, 200)}`,
+  const res = await recommendForPlayer({ kind: 'id', value: 10000001 }, db, {
+    count: 3,
+    excludeBeatmapsetIds: new Set(),
+    bypassCache: true,
+    filters: { bpmMax: 180, arMin: 9, arMax: 10.3 },
+  });
+  assert(res.ok, `${label}:ok`, `expected ok, got ${JSON.stringify(res).slice(0, 200)}`);
+  if (res.ok) {
+    const outOfRange = res.candidates.filter(
+      (c) => c.bpm > 180 + 0.01 || c.ar < 9 - 0.01 || c.ar > 10.3 + 0.01,
     );
-    // Cache-hit path: same-tier player-count filter + no-DT must hold.
-    const hot = await recommendForPlayer({ kind: 'id', value: 10000001 }, db, {
-      count: 3,
-      excludeBeatmapsetIds: new Set(),
-      filters: parseRecommendStatement('similar>=10 no_dt').filters,
-      filterStatement: 'similar>=10 no_dt',
-    });
-    assert(hot.ok, `${label}:similar-ok`, `expected ok, got ${JSON.stringify(hot).slice(0, 200)}`);
-    if (hot.ok) {
-      const bad = hot.candidates.filter(
-        (c) => c.similarCount < 10 || c.mods.includes('DT') || c.mods.includes('NC'),
-      );
-      assert(bad.length === 0, `${label}:similar-values`, JSON.stringify(
-        bad.map((c) => ({ title: c.title, similarCount: c.similarCount, mods: c.mods })),
-      ));
-    }
-    // "playable": cap candidates at the player's Top star × 1.1 (base domain)
-    // and keep mod-adjusted display values (DT maps must show modded stars).
-    const playable = await recommendForPlayer({ kind: 'id', value: 10000003 }, db, {
-      count: 3,
-      excludeBeatmapsetIds: new Set(),
-      bypassCache: true,
-      filters: parseRecommendStatement('playable').filters,
-      filterStatement: 'playable',
-    });
-    assert(playable.ok, `${label}:playable-ok`, `expected ok, got ${JSON.stringify(playable).slice(0, 200)}`);
-    if (playable.ok) {
-      const cap = (playable.stats?.topStarMax || 0) * 1.1 + 0.01;
-      const tooHard = playable.candidates.filter((c) => c.baseStars > cap);
-      assert(tooHard.length === 0, `${label}:playable-cap`, JSON.stringify(
-        tooHard.map((c) => ({ title: c.title, baseStars: c.baseStars, cap })),
-      ));
-      const modAdjusted = playable.candidates.filter(
-        (c) => c.mods.length > 0 && c.stars > c.baseStars + 0.2,
-      );
-      assert(modAdjusted.length >= 1, `${label}:mod-adjusted`, JSON.stringify(
-        playable.candidates.map((c) => ({ title: c.title, mods: c.mods, stars: c.stars, baseStars: c.baseStars })),
-      ));
-    }
+    assert(outOfRange.length === 0, `${label}:values`, JSON.stringify(
+      outOfRange.map((c) => ({ title: c.title, bpm: c.bpm, ar: c.ar })),
+    ));
+  }
+  const impossible = await recommendForPlayer({ kind: 'id', value: 10000001 }, db, {
+    count: 3,
+    excludeBeatmapsetIds: new Set(),
+    bypassCache: true,
+    filters: { bpmMax: 80 },
+  });
+  assert(
+    !impossible.ok && String(impossible.reason || '').includes('筛选条件'),
+    `${label}:empty-honest`,
+    `expected filtered honest failure, got ${JSON.stringify(impossible).slice(0, 200)}`,
+  );
+  // A different filter must not reuse an incompatible pool.
+  const hot = await recommendForPlayer({ kind: 'id', value: 10000001 }, db, {
+    count: 3,
+    excludeBeatmapsetIds: new Set(),
+    filters: { similarMin: 10, forbidMods: ['DT'] },
+  });
+  assert(hot.ok, `${label}:similar-ok`, `expected ok, got ${JSON.stringify(hot).slice(0, 200)}`);
+  if (hot.ok) {
+    const bad = hot.candidates.filter(
+      (c) => c.similarCount < 10 || c.mods.includes('DT') || c.mods.includes('NC'),
+    );
+    assert(bad.length === 0, `${label}:similar-values`, JSON.stringify(
+      bad.map((c) => ({ title: c.title, similarCount: c.similarCount, mods: c.mods })),
+    ));
+  }
+  // "playable": cap candidates at the player's Top star × 1.1 (base domain)
+  // and keep mod-adjusted display values (DT maps must show modded stars).
+  const playable = await recommendForPlayer({ kind: 'id', value: 10000003 }, db, {
+    count: 3,
+    excludeBeatmapsetIds: new Set(),
+    bypassCache: true,
+    filters: { playable: true },
+  });
+  assert(playable.ok, `${label}:playable-ok`, `expected ok, got ${JSON.stringify(playable).slice(0, 200)}`);
+  if (playable.ok) {
+    const cap = (playable.stats?.topStarMax || 0) * 1.1 + 0.01;
+    const tooHard = playable.candidates.filter((c) => c.baseStars > cap);
+    assert(tooHard.length === 0, `${label}:playable-cap`, JSON.stringify(
+      tooHard.map((c) => ({ title: c.title, baseStars: c.baseStars, cap })),
+    ));
+    const modAdjusted = playable.candidates.filter(
+      (c) => c.mods.length > 0 && c.stars > c.baseStars + 0.2,
+    );
+    assert(modAdjusted.length >= 1, `${label}:mod-adjusted`, JSON.stringify(
+      playable.candidates.map((c) => ({ title: c.title, mods: c.mods, stars: c.stars, baseStars: c.baseStars })),
+    ));
   }
 }
 
@@ -433,9 +452,145 @@ for (const [name, osuId] of [['[TST]Alpha', 10000001], ['BetaPlayer', 10000002]]
   }
 }
 
+// Validate the actual tool boundary, including the text transport used by some providers.
+try {
+  const { validateOperation, parseToolCallMarkup } = await import('../server/bots/guard.ts');
+  const { candidateHasMod, isEmptyFilters, recommendFilterKey } = await import('../server/osu/recommendFilters.ts');
+  const valid = (filters, capability = 'recommend') =>
+    validateOperation({ type: 'query_osu', params: { capability, filters } }).ok;
+  strict.equal(valid({ starMin: 0, starMax: 5, lengthMax: 120, requireMods: ['HD', 'DT'] }), true);
+  for (const invalid of [
+    null, [], '两分钟', { lengthMax: '120' }, { lengthMin: 1.5 }, { starMin: 6, starMax: 5 },
+    { bpmMin: Infinity }, { playable: 1 }, { mystery: 3 }, { requireMods: ['HDDT'] },
+    { requireMods: ['NC'], forbidMods: ['DT'] }, { requireMods: ['NM', 'HD'] },
+  ]) strict.equal(valid(invalid), false, JSON.stringify(invalid));
+  strict.equal(valid({ starMax: 5 }, 'bp'), false);
+  strict.equal(candidateHasMod(['NC'], 'DT'), true);
+  strict.equal(isEmptyFilters({ starMax: 0 }), false);
+  strict.equal(recommendFilterKey({ requireMods: ['HD', 'DT'], lengthMax: 120 }),
+    recommendFilterKey({ lengthMax: 120, requireMods: ['DT', 'HD'] }));
+  const markup = value => '<tool_calls><invoke name="osu_recommend_beatmaps"><parameter name="filters">' +
+    value + '</parameter></invoke></tool_calls>';
+  strict.deepEqual(parseToolCallMarkup(markup('{"lengthMax":120}'))[0].args.filters, { lengthMax: 120 });
+  strict.equal(valid(parseToolCallMarkup(markup('{bad}'))[0].args.filters), false);
+  pass('structured arguments and markup');
+} catch (e) { fail('structured arguments and markup', e.stack); }
+
+try {
+  const pick = filters => recommendForPlayer({ kind: 'id', value: 10000001 }, db, {
+    count: 3, excludeBeatmapsetIds: new Set(), filters,
+  });
+  const ids = result => {
+    strict.equal(result.ok, true, result.reason);
+    return result.candidates.map(c => c.beatmapId);
+  };
+  // Map 1009 is 180s and 5 stars before DT, 120s and 7 stars after DT.
+  strict.deepEqual(ids(await pick({ requireMods: ['DT'], lengthMax: 120 })), [1009]);
+  strict.deepEqual(ids(await pick({ requireMods: ['NM'] })).sort(), [1007, 1008]);
+  strict.deepEqual(ids(await pick({ lengthMax: 120, requireMods: ['DT'] })), [1009]);
+  strict.equal((await pick({ lengthMax: 120, forbidMods: ['DT'] })).ok, false);
+  strict.equal((await pick({ starMax: 5 })).ok, false);
+  strict.equal((await pick({ starMax: 0 })).ok, false);
+  strict.equal(ids(await pick({ preferMods: ['DT'] }))[0], 1009);
+  pass('changing filters, cache hits, adjusted limits and soft preferences');
+} catch (e) { fail('changing filters', e.stack); }
+
+try {
+  const slow = await recommendForPlayer({ kind: 'id', value: 10000001 }, db, {
+    filters: { requireMods: ['HD'], bpmMax: 130 }, count: 3,
+  });
+  strict.deepEqual(slow.candidates.map(c => c.beatmapId), [1113], slow.reason);
+  pass('filter before cutting the pool, excluding unknown BPM');
+} catch (e) { fail('filter before cutting the pool', e.stack); }
+
+try {
+  const { executeToolCall } = await import('../server/bots/executor.ts');
+  clearRecommendHistory(10000001);
+  const context = {
+    // Pin the same pre-request history so a fast cache hit cannot start the
+    // cooldown before the second call reaches the in-flight lookup.
+    db: { ...readDb(), osuRecommendCooldowns: {}, osuRecommendations: [] },
+    userId: '90001', groupId: '81001', selfQq: '90002',
+    event: { type: 'group', groupId: '81001', userId: '90001', text: '各推荐一组', atTargets: [] },
+  };
+  const call = (id, filters) => executeToolCall({
+    id, type: 'function', function: { name: 'osu_recommend_beatmaps',
+      arguments: JSON.stringify({ username: '[TST]Alpha', filters }) },
+  }, context);
+  const [fast, plain, invalid] = await Promise.all([
+    call('dt', { requireMods: ['DT'] }), call('nm', { requireMods: ['NM'] }),
+    call('invalid', { lengthMax: '120' }),
+  ]);
+  strict.ok(fast.ok && fast.content.includes('1009') && !fast.content.includes('1007'), fast.content);
+  strict.ok(plain.ok && plain.content.includes('1007') && !plain.content.includes('1009'), plain.content);
+  strict.equal(invalid.ok, false, 'invalid limits must not produce unfiltered recommendations');
+  pass('concurrent requests in one message keep their own filters');
+} catch (e) { fail('concurrent filters', e.stack); }
+
+// Exercise both model tool surfaces through the chat handler. The user text
+// does not contain the numeric limit. Only the tool call carries it in seconds.
+const { processIncoming } = await import('../server/bot.ts');
+const { waitForBackgroundTasks } = await import('../server/backgroundTasks.ts');
+for (const mode of ['model_first', 'legacy']) {
+  const label = 'chat:' + mode;
+  try {
+    process.env.PIPPI_AGENT_RUNTIME_MODE = mode;
+    clearRecommendHistory(10000001);
+    const marker = '自定义推图说明-保留原文';
+    updateDb(draft => {
+      Object.assign(draft.settings, {
+        selfQq: '90002', ownerQq: '90001', llmEnabled: true, globalPaused: false,
+        tokenSavingMode: false, memoryEnabled: false, presenceEnabled: false,
+        socialV2Enabled: false, pippiProgressReplies: false, levelUpNotifyEnabled: false,
+        thinkingNoticeMode: 'off', osuSearchEnabled: false, visionMode: 'off',
+        model: 'fixture', llmProvider: 'openai-compatible', apiKey: 'fixture',
+        apiBaseUrl: 'http://127.0.0.1:' + mockPort + '/v1',
+        personaModulePrompts: { recommendation_filter: marker },
+        botRegistry: { bots: [{ id: 'yumu', name: 'fixture', description: 'fixture', qq: '',
+          channel: 'internal', enabled: true, commands: [] }] },
+      });
+      draft.groups = [{ groupId: '81001', enabled: true, mode: 'mention',
+        cooldownSec: 0, maxPerHour: 500, randomImageEnabled: false }];
+      draft.osuBindings = { '90001': 10000001 };
+      draft.messages = [];
+    });
+    modelRequests.length = 0;
+    const name = mode === 'legacy' ? 'query_osu' : 'osu_recommend_beatmaps';
+    selectedTool = { id: 'pick', type: 'function', function: { name, arguments: JSON.stringify({
+      ...(mode === 'legacy' ? { capability: 'recommend' } : {}),
+      username: '[TST]Alpha', filters: { lengthMax: 120 },
+    }) } };
+    const sent = [];
+    await processIncoming({
+      source: 'gui', type: 'group', groupId: '81001', userId: '90001', nickname: 'fixture',
+      messageId: 'pick-' + mode, text: '[CQ:at,qq=90002] 推图，别超过两分钟',
+      atTargets: ['90002'], images: [], raw: {},
+    }, async (_event, content) => {
+      sent.push(String(content));
+      return { outcome: 'confirmed_success', messageId: mode + '-reply-' + sent.length };
+    });
+    await waitForBackgroundTasks(4000);
+    const tools = modelRequests[0]?.tools || [];
+    const tool = tools.find(t => t.function.name === name)?.function;
+    strict.ok(tool, 'missing ' + name + ', sent ' + JSON.stringify(sent));
+    strict.ok(tool.description.includes(marker));
+    const schema = tool.parameters.properties.filters;
+    strict.equal(schema.additionalProperties, false);
+    strict.equal(schema.properties.lengthMax.type, 'integer');
+    strict.equal(schema.properties.requireMods.type, 'array');
+    strict.ok(tools.every(t => t.function.name === name || !t.function.parameters.properties?.filters));
+    const output = sent.join('\n');
+    strict.ok(output.includes('1009') && !output.includes('1007') && !output.includes('1008'), output);
+    strict.ok(output.includes('120'), output);
+    strict.ok(modelRequests.length <= 2, 'unexpected extra model call: ' + modelRequests.length);
+    pass(label);
+  } catch (e) { fail(label, e.stack); }
+}
+
+globalThis.fetch = nativeFetch;
 mockServer.close();
-verifyProductionDbUnchanged(prodBefore);
+if (!verifyProductionDbUnchanged(prodBefore)) failed++;
 cleanupTestDir(testDataDir);
 
 console.log(`\nRECOMMEND-VERIFY: passed=${passed} failed=${failed}`);
-process.exit(failed > 0 ? 1 : 0);
+process.exit(failed > 0 ? 1 : (process.exitCode || 0));

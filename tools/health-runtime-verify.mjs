@@ -140,11 +140,11 @@ try {
   console.log('PASS shared coordinator: queued failure and early return release ownership');
   }
 
-  const img = (userId, inContext) => ({ id: userId, type: 'private', groupId: 'private', userId, inContext, createdAt: new Date().toISOString(), media: { images: [{ url: 'https://example.invalid/image' }] } });
+  const img = (userId, inContext) => ({ id: userId, role: 'user', accountId: 'bot', type: 'private', groupId: 'private', userId, inContext, createdAt: new Date().toISOString(), media: { images: [{ url: 'https://example.invalid/image' }] } });
   const messages = [img('other', true), img('owner', false)];
-  assert.deepEqual(recentVisionImageMessages({ messages }, { type: 'private', groupId: 'private', userId: 'owner' }), []);
+  assert.deepEqual(recentVisionImageMessages({ messages, settings: { selfQq: 'bot' } }, { type: 'private', groupId: 'private', userId: 'owner' }), []);
   messages.push(img('owner', true));
-  assert.equal(recentVisionImageMessages({ messages }, { type: 'private', groupId: 'private', userId: 'owner' }).length, 1);
+  assert.equal(recentVisionImageMessages({ messages, settings: { selfQq: 'bot' } }, { type: 'private', groupId: 'private', userId: 'owner' }).length, 1);
   console.log('PASS real image selector: private isolation and context exclusions');
 
   const timers = [];

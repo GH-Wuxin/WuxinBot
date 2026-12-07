@@ -4,7 +4,7 @@ import { ConfirmDialog } from '../../components/ui/index.jsx';
 import { Avatar, userAvatarUrl } from '../../components/Avatar.jsx';
 
 // 版式对齐原型 PAGES.memory：左「记忆条目」+ 右「记忆策略」；画像编辑放在下方整宽。
-const sampleTypeLabels = { text: '真实文本', card: '分享卡片', media: '媒体', 'image-summary': '图片摘要', command: '指令', 'bot-output': '机器长文' };
+const sampleTypeLabels = { text: '文字', card: '分享卡片', media: '媒体', 'image-summary': '图片摘要', command: '指令', 'bot-output': '机器长文' };
 const levelPpLabel = (experience) => `${Math.floor(Number(experience?.xp || 0) / 100) * 100}pp`;
 
 export function MemoryPage({ db, saveSettings, refreshState }) {
@@ -15,6 +15,8 @@ export function MemoryPage({ db, saveSettings, refreshState }) {
     return [memory.nickname, memory.userId, memory.summary, memory.traits, memory.manualNotes].some((value) => String(value || '').toLowerCase().includes(query));
   }).sort((left, right) => Number(right.importanceLevel || 0) - Number(left.importanceLevel || 0) || Number(right.messageCount || 0) - Number(left.messageCount || 0));
   const [selectedId, setSelectedId] = useState(memories[0]?.userId || '');
+  const [profileId, setProfileId] = useState('');
+  const query = profileId ? `?profileId=${encodeURIComponent(profileId)}` : '';
   const selected = memories.find((memory) => String(memory.userId) === String(selectedId)) || memories[0];
   const [memoryDetail, setMemoryDetail] = useState(null);
   const [draft, setDraft] = useState(selected || {});
@@ -32,20 +34,21 @@ export function MemoryPage({ db, saveSettings, refreshState }) {
     const controller = new AbortController();
     let cancelled = false;
     setMemoryDetail(null);
-    api(`/api/memories/${selectedId}`, { signal: controller.signal, timeoutMs: 10000 })
+    api(`/api/memories/${selectedId}${query}`, { signal: controller.signal, timeoutMs: 10000 })
       .then((result) => { if (!cancelled) setMemoryDetail(result.memory || null); })
       .catch((cause) => { if (!cancelled && cause?.message !== '请求已取消') setMemoryDetail(null); });
     return () => {
       cancelled = true;
       controller.abort();
     };
-  }, [selectedId, selectedStamp]);
+  }, [selectedId, selectedStamp, query]);
 
   useEffect(() => {
     if (profileDirty) return;
-    const next = memoryDetail && String(memoryDetail.userId) === String(selectedId) ? memoryDetail : selected || {};
+    const next = memoryDetail && String(memoryDetail.userId) === String(selectedId)
+      ? memoryDetail : profileId && profileId !== selected?.profileId ? { ...selected, profileId, loading:true } : selected || {};
     setDraft(next);
-  }, [memoryDetail, selectedId, selectedStamp, profileDirty]);
+  }, [memoryDetail, selectedId, selectedStamp, profileDirty, profileId]);
 
   useEffect(() => {
     if (!settingsDirty) setSettingsDraft(db.settings);
@@ -66,6 +69,7 @@ export function MemoryPage({ db, saveSettings, refreshState }) {
     if (!draft.userId) return;
     await api(`/api/memories/${draft.userId}`, { method: 'DELETE', timeoutMs: 15000 });
     setSelectedId('');
+    setProfileId('');
     setMemoryDetail(null);
     setProfileDirty(false);
     await refreshState();
@@ -76,10 +80,10 @@ export function MemoryPage({ db, saveSettings, refreshState }) {
     const targetUserId = String(draft.userId);
     setRecalcUserId(targetUserId);
     try {
-      const result = await api(`/api/memories/${targetUserId}/recalculate`, { method: 'POST', timeoutMs: 130000 });
+      const result = await api(`/api/memories/${targetUserId}/recalculate`, { method: 'POST', body: { profileId: draft.profileId }, timeoutMs: 600000 });
       setProfileDirty(false);
       await refreshState();
-      const detailResult = await api(`/api/memories/${targetUserId}`, { timeoutMs: 10000 });
+      const detailResult = await api(`/api/memories/${targetUserId}${query}`, { timeoutMs: 10000 });
       if (detailResult.memory) {
         setMemoryDetail(detailResult.memory);
         setDraft(detailResult.memory);
@@ -110,7 +114,7 @@ export function MemoryPage({ db, saveSettings, refreshState }) {
     <div className="page-head">
       <div><h1>记忆</h1><p>长期画像和近期动态分开放，别把一次闲聊当成永久印象。</p></div>
       <div style={{ display: 'flex', gap: 8 }}>
-        <button type="button" className="btn btn-ghost" disabled={!draft.userId || recalcUserId === String(draft.userId)} onClick={recalcMemory}>{recalcUserId ? '重算中…' : '重算画像'}</button>
+        <button type="button" className="btn btn-ghost" disabled={!draft.userId || draft.loading || draft.profileId === 'legacy' || recalcUserId === String(draft.userId)} onClick={recalcMemory}>{recalcUserId ? '重算中…' : '重算画像'}</button>
         <button type="button" className="btn btn-primary" disabled={!draft.userId || !profileDirty} onClick={saveMemory}>保存画像</button>
       </div>
     </div>
@@ -132,7 +136,7 @@ export function MemoryPage({ db, saveSettings, refreshState }) {
               key={memory.userId}
               role="button"
               tabIndex={0}
-              onClick={() => { setProfileDirty(false); setMemoryDetail(null); setSelectedId(memory.userId); }}
+              onClick={() => { setProfileDirty(false); setMemoryDetail(null); setProfileId(''); setSelectedId(memory.userId); }}
               style={{ cursor: 'pointer', borderRadius: 10, padding: '10px', background: selectedRow ? 'var(--pink-soft)' : undefined, display: 'flex', gap: 10, alignItems: 'flex-start' }}
             >
               <Avatar name={memory.nickname || memory.userId} src={userAvatarUrl(memory.userId)} size={28} />
@@ -195,10 +199,22 @@ export function MemoryPage({ db, saveSettings, refreshState }) {
         <span className="card-title">画像编辑</span>
         <span className="muted" style={{ fontSize: 12 }}>{draft.userId ? `${draft.nickname || draft.userId} · QQ ${draft.userId}` : '选择一个对象开始'}</span>
       </div>
-      {!draft.userId ? <div className="note">从左侧列表选择一个已记录对象。</div> : <>
+      {draft.userId && <div className="field">
+        <label htmlFor="memory-scope">这份画像用在哪个群</label>
+        <select id="memory-scope" value={draft.profileId || 'legacy'} disabled={profileDirty || !!recalcUserId}
+          onChange={event => { setMemoryDetail(null); setProfileId(event.target.value); }}>
+          {(draft.profileChoices || []).map(item => <option key={item.id} value={item.id}>
+            {item.id === 'legacy' ? '旧版记录（仅本机）' : `群 ${item.groupId} · 机器人 ${item.accountId}`}
+          </option>)}
+        </select>
+        <div className="note">{draft.profileId === 'legacy'
+          ? '旧记录可能混有不同群的内容，仅供本地查看，不会自动用于聊天或重新分析。'
+          : '这份画像只用于所选账号和群。后台分批筛选本人发言，保留适合在本群使用的摘要。人工备注仅供本地查看。'}</div>
+      </div>}
+      {!draft.userId ? <div className="note">从左侧列表选择一个已记录对象。</div> : draft.loading ? <div className="note">正在读取所选画像…</div> : <>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0,1fr))', gap: 12 }}>
-          <div className="kv" style={{ display: 'block' }}><span>出现过的群</span><br /><b style={{ fontWeight: 500 }}>{(draft.groupsSeen || []).join(', ') || '暂无'}</b></div>
-          <div className="kv" style={{ display: 'block' }}><span>画像样本数</span><br /><b>{draft.profileMessageCount || 0}</b></div>
+          <div className="kv" style={{ display: 'block' }}><span>适用群</span><br /><b style={{ fontWeight: 500 }}>{draft.groupId || '仅本机'}</b></div>
+          <div className="kv" style={{ display: 'block' }}><span>待处理消息</span><br /><b>{draft.pendingCount || 0}</b></div>
           <div className="kv" style={{ display: 'block' }}><span>最近尝试</span><br /><b style={{ fontWeight: 500 }}>{draft.lastProfileAttemptAt ? `${new Date(draft.lastProfileAttemptAt).toLocaleString('zh-CN')} · ${draft.lastProfileStatus || 'unknown'}` : '尚未尝试'}</b></div>
           <div className="kv" style={{ display: 'block' }}><span>最近画像</span><br /><b style={{ fontWeight: 500 }}>{draft.lastProfiledAt ? new Date(draft.lastProfiledAt).toLocaleString('zh-CN') : '尚未自动画像'}</b></div>
         </div>
@@ -257,7 +273,7 @@ export function MemoryPage({ db, saveSettings, refreshState }) {
         </div>
 
         <div style={{ display: 'flex', gap: 8, marginTop: 16 }}>
-          <button type="button" className="btn" disabled={recalcUserId === String(draft.userId)} onClick={recalcMemory}>{recalcUserId ? '重算中…' : '重算画像'}</button>
+          <button type="button" className="btn" disabled={draft.profileId === 'legacy' || recalcUserId === String(draft.userId)} onClick={recalcMemory}>{recalcUserId ? '重算中…' : '重算画像'}</button>
           <button type="button" className="btn btn-primary" disabled={!profileDirty} onClick={saveMemory}>保存画像</button>
           <button type="button" className="btn btn-ghost" onClick={() => setDeleteConfirm(true)}>删除记忆</button>
         </div>
@@ -266,7 +282,7 @@ export function MemoryPage({ db, saveSettings, refreshState }) {
     <ConfirmDialog
       open={deleteConfirm}
       title="删除长期记忆？"
-      description={`将删除 ${draft.nickname || draft.userId || "该成员"} 的长期画像与样本，无法恢复；群聊记录不受影响。`}
+      description={`将删除 ${draft.nickname || draft.userId || "该成员"} 在所有群的长期画像、旧版记录与样本，无法恢复；群聊记录不受影响。`}
       confirmLabel="删除记忆"
       onCancel={() => setDeleteConfirm(false)}
       onConfirm={() => { setDeleteConfirm(false); return deleteMemory(); }}

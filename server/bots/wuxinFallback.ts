@@ -74,6 +74,24 @@ async function enrich(scores: any[], dependency?: Dependencies['enrich']): Promi
   }
   return result;
 }
+function matchesRequestedMods(raw: unknown, requested: string[]): boolean {
+  if (!Array.isArray(raw)) return false;
+  const actual = raw.map(mod => String(typeof mod === 'string' ? mod : mod?.acronym || '').toUpperCase());
+  if (actual.some(mod => !mod)) return false;
+  const wanted = requested.map(mod => mod.toUpperCase());
+  // Kanon ignores the Classic marker unless explicitly requested. Some API
+  // versions include the implied DT with NC, or SD with PF.
+  const key = (mods: string[]) => {
+    const unique = new Set(mods);
+    unique.delete('NM');
+    if (!wanted.includes('CL')) unique.delete('CL');
+    if (unique.has('NC')) unique.delete('DT');
+    if (unique.has('PF')) unique.delete('SD');
+    return [...unique].sort().join(',');
+  };
+  return key(actual) === key(wanted);
+}
+
 function validateScore(score: any, userId: number, beatmapId?: number): void {
   if (!score || typeof score!=='object') throw new QueryUnavailable('没有找到对应的成绩记录。');
   if (score.user_id!==undefined && Number(score.user_id)!==userId) throw new QueryUnavailable('成绩返回的玩家与查询目标不一致，已停止展示。');
@@ -117,6 +135,9 @@ export async function buildWuxinFallbackPayload(request: WuxinFallbackRequest, d
       throw error;
     }
     validateScore(score,user.id,bid);
+    if (request.scoreMods?.length && !matchesRequestedMods(score.mods, request.scoreMods)) {
+      throw new QueryUnavailable(`无法确认返回的成绩符合 +${request.scoreMods.join('')}，未展示这条成绩。`);
+    }
     if (!score.beatmap?.id) score={...score,beatmap:await api.getBeatmap(bid)};
     validateScore(score,user.id,bid);
     const scores=await enrich([score],dependencies.enrich);

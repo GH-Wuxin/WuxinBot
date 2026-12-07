@@ -12,7 +12,7 @@ export interface PromptStudioModule {
 }
 
 const MODULES: PromptStudioModule[] = [
-  { id: 'conversation_saving', name: '节能对话', description: '短句聊天与表情选择；不提供 osu!、联网或机器人调用工具。', injectionMethod: '独立精简人格 + 有限当前对象记忆与历史；表情由最终回复 JSON 选择。', usesPippi: true, toolsPossible: false, editableLabel: '节能对话补充' },
+  { id: 'conversation_saving', name: '节能对话', description: '短句聊天与表情选择，不提供 osu!、联网或机器人调用工具。', injectionMethod: '使用独立精简人格，保留跨场景人格补充和有限的当前对象记忆与历史。表情由最终回复 JSON 选择。', usesPippi: true, toolsPossible: false, editableLabel: '节能对话补充' },
   { id: 'social_gate', name: '节能接话门控', description: '只判断当下是否接话，不更新关系和情绪。', injectionMethod: '简短规则与有限上下文；无完整画像和经历。', usesPippi: false, toolsPossible: false, editableLabel: '节能门控补充' },
   { id: 'pippi_activity', name: '自主阅读与近况', description: '在有限预算内选择资料、形成经历和判断自主分享时机。', injectionMethod: '与聊天共用 Pippi 核心的精简视图 + 实际来源 + 近况；不带全量群聊和人物档案。', usesPippi: true, toolsPossible: true, editableLabel: '自主活动表达补充' },
   { id: 'conversation', name: '群聊与私聊', description: '普通对话、上下文回复与最终回答。', injectionMethod: 'Pippi 完整人格 + 当前场景规则 + 全局补充；Agent 在需要时追加工具定义。', usesPippi: true, toolsPossible: true, editableLabel: '对话人格补充' },
@@ -27,9 +27,9 @@ const MODULES: PromptStudioModule[] = [
   { id: 'relationship_profile', name: '关系画像', description: '根据可见对话总结两位成员的互动模式。', injectionMethod: '关系画像专用系统提示。', usesPippi: false, toolsPossible: false, editableLabel: '关系画像人格补充' },
   { id: 'group_summary', name: '群聊总结', description: '总结群聊中的近期话题。', injectionMethod: '群聊总结专用系统提示。', usesPippi: false, toolsPossible: false, editableLabel: '群聊总结人格补充' },
   { id: 'reply_gate', name: 'LLM 回复门控', description: '判断当前消息是否适合回复。', injectionMethod: '短格式判定提示；程序按约定解析结果。', usesPippi: false, toolsPossible: false, editableLabel: '回复门控人格补充' },
-  { id: 'moderation', name: '内容审核', description: '审核用户可配置文本是否符合使用要求。', injectionMethod: '固定审核标准与短格式结果约定。', usesPippi: false, toolsPossible: false, editableLabel: '内容审核人格补充' },
+  { id: 'moderation', name: '内容审核', description: '成员提交的称呼和交互风格经模型明确通过后生效。审核失败时保留原设置，需重新提交。', injectionMethod: '只向审核模型提供审核要求、字段和待审内容。审核调用不保存提示词快照。', usesPippi: false, toolsPossible: false, editableLabel: '内容审核人格补充' },
   { id: 'reply_rewrite', name: '回复改写', description: '对已生成的回复进行风格改写。', injectionMethod: '改写专用提示；保留原回复事实和意图。', usesPippi: false, toolsPossible: false, editableLabel: '回复改写人格补充' },
-  { id: 'recommendation_filter', name: '推荐条件解析', description: '把自然语言推荐条件转换为结构化筛选条件。', injectionMethod: '推荐筛选翻译提示与结构化输出约定。', usesPippi: false, toolsPossible: false, editableLabel: '推荐筛选人格补充' },
+  { id: 'recommendation_filter', name: '推荐条件解析', description: 'Pippi 调用推图工具时直接填写筛选参数。', injectionMethod: '随推图工具说明提供，参数格式以工具定义为准。', usesPippi: true, toolsPossible: true, editableLabel: '推荐筛选人格补充' },
   { id: 'level_up', name: '升级短语', description: '生成简短升级提示语。', injectionMethod: '短文本生成提示；失败时使用程序内置回退。', usesPippi: false, toolsPossible: false, editableLabel: '升级短语人格补充' },
   { id: 'general', name: '其他 / 未分类', description: '尚未映射到专用目录的 LLM 请求。', injectionMethod: '沿用调用方提供的原始消息；可追加本模块人格补充。', usesPippi: false, toolsPossible: true, editableLabel: '其他模块人格补充' },
 ];
@@ -57,7 +57,6 @@ export function resolvePromptModule(options: Record<string, any> = {}) {
   if (/llm门控/.test(identity)) return moduleById.get('reply_gate')!;
   if (/内容审核/.test(identity)) return moduleById.get('moderation')!;
   if (/reply_rewrite|回复改写/.test(identity)) return moduleById.get('reply_rewrite')!;
-  if (/推荐筛选翻译/.test(identity)) return moduleById.get('recommendation_filter')!;
   if (/升级短语/.test(identity)) return moduleById.get('level_up')!;
   return moduleById.get('general')!;
 }
@@ -77,8 +76,8 @@ export function applyModulePersonality(
   moduleId: string,
   modulePrompts: Record<string, string> = {},
 ) {
-  const addition = String(modulePrompts?.[moduleId] || '').trim();
-  if (!addition) return messages;
+  const addition = String(modulePrompts?.[moduleId] || '');
+  if (!addition.trim()) return messages;
   const result = [...(Array.isArray(messages) ? messages : [])];
   const systemIndex = result.findIndex((message) => message?.role === 'system' && typeof message?.content === 'string');
   const block = [

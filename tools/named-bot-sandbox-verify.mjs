@@ -1,65 +1,34 @@
-// named-bot-sandbox-verify.mjs — can kanon/hydrant/lazybot be called?
-// Verifies the actual message SOURCE for each phrasing:
-//  - named request WITHOUT data intent → named-bot guard (named_bot_no_adapter)
-//  - named request WITH data intent → Wuxin internal query_osu (wuxin_internal)
-//  - query_external_bot is never offered to the LLM
+// Drive real chat routing with a controlled model. All requests stay local.
+import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createTestDataDir, assertNotProduction, productionDbSnapshot, verifyProductionDbUnchanged, cleanupTestDir } from './test-isolation.mjs';
 
 const testDataDir = createTestDataDir('wuxin-namedbot');
 process.env.DATA_DIR = testDataDir;
-process.env.PIPPI_AGENT_RUNTIME_MODE = 'legacy';
 assertNotProduction(testDataDir);
 const prodBefore = productionDbSnapshot();
-console.log('[isolation] production db snapshot: ' + (prodBefore?.sha256 ? prodBefore.sha256.slice(0, 12) + '...' : 'N/A'));
-
 const { ensureStore, updateDb } = await import('../server/store.ts');
 const { processIncoming } = await import('../server/bot.ts');
-const { buildBotToolSchemas } = await import('../server/bots/registry.ts');
-
+const { matchQuickCommand } = await import('../server/bot/quickRouter.ts');
 ensureStore();
 
-let passed = 0;
-let failed = 0;
-function pass(label) { console.log(`PASS [${label}]`); passed++; }
-function fail(label, msg) { console.error(`FAIL [${label}]: ${msg}`); failed++; }
-
-let llmCalls = 0;
-const llmServer = http.createServer((req, res) => {
+const requests = [];
+let planned;
+let answer;
+const llmServer = http.createServer(async (req, res) => {
   let raw = '';
-  req.on('data', (c) => raw += c);
-  req.on('end', () => {
-    llmCalls++;
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    const status = JSON.parse(raw).messages?.find(message => String(message.content).includes('【Pippi 状态回复】'))?.content || '';
-    const unavailableBot = ['雨沐', '猫猫', '消防栓', 'LazyBot'].find(name => status.includes('（' + name + '）'));
-    if (!status && raw.includes('"tools"') && llmCalls === 1) {
-      res.end(JSON.stringify({
-        id: 'c1', object: 'chat.completion', created: Date.now(), model: 'mock',
-        choices: [{
-          index: 0,
-          message: {
-            role: 'assistant', content: null,
-            tool_calls: [{
-              id: 'tc1', type: 'function',
-              function: { name: 'query_osu', arguments: JSON.stringify({ capability: 'bp', bp_rank: 1 }) }
-            }]
-          },
-          finish_reason: 'tool_calls'
-        }],
-        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
-      }));
-    } else {
-      const relay = unavailableBot ? '我这边现在叫不了' + unavailableBot + '。' : raw.includes('无法确定要查询的 osu! 用户名')
-        ? '需要绑定：无法确定要查询的 osu! 用户名，请先使用 /w osu bind 绑定账号。'
-        : '好的。';
-      res.end(JSON.stringify({
-        id: 'c2', object: 'chat.completion', created: Date.now(), model: 'mock',
-        choices: [{ index: 0, message: { role: 'assistant', content: relay }, finish_reason: 'stop' }],
-        usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 }
-      }));
-    }
-  });
+  for await (const chunk of req) raw += chunk;
+  requests.push(JSON.parse(raw));
+  const invoke = requests.length === 1 && planned;
+  const message = invoke
+    ? { role: 'assistant', content: '', tool_calls: [{ id: 'chosen', type: 'function', function: planned }] }
+    : { role: 'assistant', content: answer };
+  res.writeHead(200, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({
+    id: 'fixture', object: 'chat.completion', model: 'mock',
+    choices: [{ index: 0, message, finish_reason: invoke ? 'tool_calls' : 'stop' }],
+    usage: { prompt_tokens: 30, completion_tokens: 8, total_tokens: 38 },
+  }));
 });
 await new Promise((r) => llmServer.listen(0, '127.0.0.1', r));
 const llmPort = llmServer.address().port;
@@ -90,6 +59,9 @@ function setupFixture() {
     db.settings.thinkingNoticeMode = 'off';
     db.settings.memoryEnabled = false;
     db.settings.socialV2Enabled = false;
+    db.settings.tokenSavingMode = false;
+    db.settings.model = 'mock';
+    db.settings.presenceEnabled = false;
     db.settings.pippiProgressReplies = false;
     db.settings.levelUpNotifyEnabled = false;
     db.settings.osuSearchEnabled = false;
@@ -105,9 +77,12 @@ function setupFixture() {
   });
 }
 
-async function send(text, userId = 'unbound-user') {
+async function send(text, reply, tool) {
   setupFixture();
-  llmCalls = 0;
+  const userId = 'unbound-user';
+  requests.length = 0;
+  answer = reply;
+  planned = tool;
   return processIncoming({
     source: 'gui', type: 'group',
     messageId: 'nb-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
@@ -117,77 +92,60 @@ async function send(text, userId = 'unbound-user') {
   }, async () => {});
 }
 
-// ── Schema: external bot tool is never offered ──
-console.log('=== Schema: query_external_bot is not exposed ===');
-{
-  const schemas = buildBotToolSchemas({ bots: BOTS, updatedAt: '' });
-  if (schemas.some((tool) => tool.function.name === 'query_external_bot')) {
-    fail('schema-no-external-tool', 'query_external_bot must NOT be offered to the LLM');
-  } else {
-    console.log('SOURCE [schema]: query_external_bot absent; only query_osu (+skills) exposed');
-    pass('schema-no-external-tool');
+try {
+  const at = '[CQ:at,qq=123]';
+  const match = text => matchQuickCommand({ text, atTargets: ['123'] });
+  assert.equal(match('查' + at)?.def.handler, 'at_profile');
+  assert.equal(match('查 ' + at + '，mania')?.extraMode, 'mania');
+  assert.equal(match('查 ' + at + ' 的 BP 类型'), null);
+  assert.equal(match('查 ' + at + '，为什么分数这么低'), null);
+  assert.equal(match('查 [CQ:at,qq=456]'), null);
+
+  const { isKnownExternalBot } = await import('../server/bot/gate.ts');
+  assert.equal(isKnownExternalBot({ userId: '12' }, { botRegistry: { bots: [{ qq: '12' }] } }), true);
+  assert.equal(isKnownExternalBot({ userId: '12' }, { externalBotQqs: '1，12,23' }), true);
+  assert.equal(isKnownExternalBot({ userId: '2' }, { externalBotQqs: '12' }), false);
+
+  for (const mode of ['model_first', 'legacy']) {
+    process.env.PIPPI_AGENT_RUNTIME_MODE = mode;
+    for (const text of [
+      '帮我把“查我的 BP1”翻译成英文',
+      '用猫猫查最近成绩，这句话读起来顺吗？',
+      '我想给猫起名叫 LazyBot，你觉得呢？',
+      '请翻译“推几张图给我”，别真的去查',
+    ]) {
+      const result = await send(text, '我会这样说。');
+      assert.equal(result.text, answer, text);
+      assert.equal(requests.length, 1, text);
+      const names = requests[0].tools.map(t => t.function.name);
+      assert.ok(!names.includes('query_external_bot'));
+      assert.ok(names.includes(mode === 'legacy' ? 'query_osu' : 'osu_get_recent_score'));
+      assert.ok(names.includes(mode === 'legacy' ? 'query_osu' : 'osu_analyze_best_score_types'));
+    }
+
+    const translated = await send('原句是“推荐谱面 BID 123”，把它翻译成英文。', 'Recommend the map with BID 123.');
+    assert.equal(translated.text, answer);
+    assert.equal(requests.length, 1, 'a BID in the final translation cannot force a recommendation');
+    const quoted = await send('把“你刚才 @ 的是别人”原样重复一次。', '你刚才 @ 的是别人');
+    assert.equal(quoted.text, answer);
+    assert.equal(requests.length, 1, 'an ordinary quotation cannot trigger a rewrite');
+
+    const call = mode === 'legacy'
+      ? { name: 'query_osu', arguments: JSON.stringify({ capability: 'bp', bp_rank: 3 }) }
+      : { name: 'osu_get_best_score', arguments: JSON.stringify({ bp_rank: 3 }) };
+    const lookup = await send('上次看的下一条也帮我看一下', '还没绑定，暂时查不到。', call);
+    assert.equal(lookup.text, answer);
+    assert.equal(requests.length, 2);
+    assert.ok(requests[1].messages.some(m => m.role === 'tool' && m.tool_call_id === 'chosen' && m.content.includes('用户名')));
+
+    await send('再试试', '这里没有可用的转发接口。', { name: 'query_external_bot', arguments: '{}' });
+    const denied = requests[1].messages.find(m => m.role === 'tool');
+    assert.ok(denied.content.includes('未开放') || denied.content.includes('tool_not_exposed'));
   }
+  console.log('PASS model-selected lookups, ordinary mentions, unavailable tools and explicit shortcuts');
+} finally {
+  llmServer.closeAllConnections();
+  llmServer.close();
+  assert.ok(verifyProductionDbUnchanged(prodBefore));
+  cleanupTestDir(testDataDir);
 }
-
-// ── Named request WITHOUT data intent → named-bot guard ──
-console.log('\n=== Named requests without data intent → named_bot_no_adapter ===');
-for (const [label, botName, text] of [
-  ['kanon-guard', '猫猫', '让猫猫帮我看看'],
-  ['hydrant-guard', '消防栓', '用消防栓查一下'],
-  ['lazybot-guard', 'LazyBot', '调用LazyBot'],
-  ['yumu-guard', '雨沐', '叫雨沐帮个忙'],
-]) {
-  const r = await send(text);
-  if (r.reason !== 'named_bot_no_adapter') {
-    fail(label, `expected named_bot_no_adapter, got ${r.reason}: ${r.text}`);
-    continue;
-  }
-  if (!(r.text || '').includes(botName)) {
-    fail(label, `reply must name the requested bot: ${r.text}`);
-    continue;
-  }
-  if (llmCalls !== 1) {
-    fail(label, `guard must call the LLM once to author a status reply, got ${llmCalls}`);
-    continue;
-  }
-  console.log(`SOURCE [${label}]: 「${text}」 → ${botName} named-bot guard (reason=${r.reason})`);
-  pass(label);
-}
-
-// ── Named request WITH data intent → Wuxin internal query_osu ──
-console.log('\n=== Named requests with data intent → wuxin_internal query_osu ===');
-for (const [label, botName, text] of [
-  ['kanon-data', '猫猫', '用猫猫查一下我的bp1'],
-  ['hydrant-data', '消防栓', '让消防栓查一下我的bp1'],
-  ['lazybot-data', 'LazyBot', '调用LazyBot查我的bp1'],
-  ['yumu-data', '雨沐', '雨沐查一下我的bp1'],
-]) {
-  const r = await send(text);
-  if (r.reason === 'named_bot_no_adapter') {
-    fail(label, `data intent must bypass the named-bot guard: ${r.text}`);
-    continue;
-  }
-  if (!(r.text || '').includes('无法确定要查询的 osu! 用户名')) {
-    fail(label, `expected wuxin_internal binding error as source, got: ${String(r.text || r.reason || '').slice(0, 120)}`);
-    continue;
-  }
-  console.log(`SOURCE [${label}]: 「${text}」 → query_osu executed by wuxin_internal (reason=${r.reason || 'tool path'})`);
-  pass(label);
-}
-
-console.log(`\n${'='.repeat(40)}`);
-console.log(`Passed: ${passed}, Failed: ${failed}`);
-llmServer.close();
-
-const prodOk = verifyProductionDbUnchanged(prodBefore);
-if (!prodOk) {
-  console.error('FATAL: production database was modified during test!');
-  failed++;
-}
-cleanupTestDir(testDataDir);
-
-if (failed > 0) {
-  console.error('NAMED-BOT-SANDBOX-VERIFY FAILED');
-  process.exit(1);
-}console.log('NAMED-BOT-SANDBOX-VERIFY PASSED');
-process.exit(0);

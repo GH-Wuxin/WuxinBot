@@ -35,11 +35,8 @@ const server = http.createServer((req, res) => {
         message: {
           role: 'assistant',
           content: JSON.stringify({
-            longTermUpdates: { summary: '稳定参与群聊。' },
-            recentDynamicsUpdates: [],
-            preserveExisting: [],
-            removeOrDowngrade: [],
-            confidence: { behavior: 0.6 },
+            updates: [{ field:'summary', text:'稳定参与群聊。', ids:['0'], confidence:0.7, safe:true }],
+            recent: [], remove: [],
           }),
         },
         finish_reason: 'stop',
@@ -57,6 +54,7 @@ try {
   const { maybeUpdateMemoryProfile, getMemoryProfileQueueStatus } = await import('../server/bot/memory.ts');
   ensureStore();
   const sample = (userId, index) => ({
+    id: userId + '-' + index, field:'behavior', source:'observed-behavior', strength:'moderate',
     content: `${userId} 的有效画像样本 ${index}`,
     type: 'text', usedForProfile: true, riskLevel: 'normal', reason: '真实文本',
     context: { groupId: 'g1', messageId: `${userId}-${index}`, nearby: [], atTargets: [] },
@@ -78,7 +76,10 @@ try {
     db.settings.apiBaseUrl = `http://127.0.0.1:${address.port}/v1`;
     db.settings.apiKey = 'queue-test-key';
     db.settings.model = 'queue-test-model';
-    db.memories = [memory('u1'), memory('u2')];
+    db.groups = [{ groupId:'g1', enabled:true, mode:'natural' }];
+    db.memories = ['u1','u2'].map(userId => ({userId, enabled:true, profiles:[
+      {...memory(userId), groupId:'g1', accountId:'bot', revision:0, pendingIds:[]},
+    ]}));
     db.messages = [];
     db.profileLogs = [];
     db.decisions = [];
@@ -102,7 +103,7 @@ try {
   assert(getMemoryProfileQueueStatus().trackedUsers === 0, 'queue tracking should clear after completion');
 
   const db = readDb();
-  assert(db.memories.every((item) => item.summary === '稳定参与群聊。'), 'both profile results should commit');
+  assert(db.memories.every((item) => item.profiles[0].summary === '稳定参与群聊。'), 'both profile results should commit');
   assert((db.profileLogs || []).filter((log) => log.event === 'profile.queued').length === 2, 'each distinct user should have a queued log');
   assert((db.profileLogs || []).filter((log) => log.event === 'profile.run_started').length === 2, 'each queued task should start once');
 

@@ -2,7 +2,6 @@ import {
   buildBpListRenderOptions,
   executeToolCall,
   parseEmbeddedBpCommand,
-  parseBpSelectionFromUserText,
   resolveBpQuerySelection,
   selectBpScores,
   tryResolveBotResponse,
@@ -165,23 +164,7 @@ assert(
   'embedded !bs ranges must be accepted',
 );
 assert(parseEmbeddedBpCommand('bp1-101').error, 'embedded ranges wider than 100 must be rejected');
-assert(
-  parseBpSelectionFromUserText('看看我BP1').selection?.startRank === 1,
-  'event fallback must recognize BP1 without requiring a space',
-);
-assert(
-  parseBpSelectionFromUserText('展示 BP 10-12').selection?.endRank === 12,
-  'event fallback must recognize an explicit BP range',
-);
-assert(
-  parseBpSelectionFromUserText('展示 BP1-21').selection?.endRank === 21,
-  'event fallback must accept ranges wider than 20 (up to 100)',
-);
-assert(
-  parseBpSelectionFromUserText('展示 BP1-101').error,
-  'event fallback must enforce the 100-score range cap',
-);
-
+assert(resolveBpQuerySelection({}).explicit === false, 'only structured arguments select a specific rank');
 const fixtureScores = Array.from({ length: 20 }, (_, index) => `score-${index + 1}`);
 const selected = selectBpScores(fixtureScores, rangeSelection);
 assert(
@@ -280,7 +263,7 @@ const fallbackResult = await executeToolCall(
   {
     db: qqDb,
     userId: 'REDACTED_QQ_001',
-    event: { type: 'private', userId: 'REDACTED_QQ_001', text: '看看我BP1' },
+    event: { type: 'private', userId: 'REDACTED_QQ_001', text: '别用刚才举例的 BP1，按默认范围查' },
     sendMessage: async (_event, text) => {
       fallbackCommand = String(text);
       assert(tryResolveBotResponse(qqDb, {
@@ -293,11 +276,8 @@ const fallbackResult = await executeToolCall(
     },
   },
 );
-assert(fallbackResult.ok, 'event-text BP1 fallback must complete');
-assert(fallbackCommand === '/bp [TST]Alpha #1', 'event-text BP1 must survive a model call that omitted bp_rank');
-assert(
-  fallbackResult.metadata?.bpStart === 1 && fallbackResult.metadata?.bpEnd === 1,
-  'event-derived BP1 must remain in tool metadata',
-);
+assert(fallbackResult.ok, 'a model lookup with default arguments must complete');
+assert(fallbackCommand === '/bp [TST]Alpha', 'example ranks in prose must never modify structured arguments');
+assert(fallbackResult.metadata?.bpStart === 1 && fallbackResult.metadata?.bpEnd === 10, 'metadata must retain the default range');
 
 console.log('BP rank verification passed.');

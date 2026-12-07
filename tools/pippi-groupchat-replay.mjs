@@ -225,8 +225,22 @@ const {
 const {
   decideReply,
 } = await import('../server/bot.ts');
+// Preserve the historical rewrite experiment only in this offline replay.
+function isWeirdReply(text) {
+  const value = String(text || '');
+  const patterns = [
+    /(没有|没)回应.*(at|@).*(不是|不).*(自己|我)/,
+    /(没有|没)回应.*(at|@).*(其他|别人|群友)/,
+    /(at|@).*(不是|不).*(自己|我|本)/,
+    /(at|@).*(是|的是).*(其他|别人|群友)/,
+    /刚才.*(at|@).*(不是|错)/,
+    /你.*(at|@).*(别人|其他)/,
+    /我.*(不该|不应该|不能).*(回复|回应|说话|插话)/,
+  ];
+  return patterns.some((pattern) => pattern.test(value));
+}
+
 const {
-  isWeirdReply,
   sanitizeReply,
   splitReplySegments,
   rewriteNormalReply,

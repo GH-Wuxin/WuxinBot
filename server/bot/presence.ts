@@ -47,7 +47,6 @@ interface PendingMessage {
   replyTo: string;
   imageCount: number;
   direct: boolean;
-  question: boolean;
 }
 
 interface GroupRuntime {
@@ -248,14 +247,12 @@ export function observeMessage(event: BotEvent, options: { schedule?: boolean } 
     const at = nowIso();
     const hour = new Date().getHours();
     const direct = Boolean((event as any).socialDirect || (event as any).socialNamed);
-    const question = /[?？]|吗|怎么|为什么|如何|哪|多少|什么时候/.test(String(event.text || ''));
-    const osuTopic = /osu|pp|打图|成绩|谱面|acc|fc|ap|段位/i.test(String(event.text || ''));
     const late = hour >= 0 && hour < 6;
 
     const self = state.self;
-    self.valence = clamp(self.valence - (late ? 0.05 : 0) + (osuTopic ? 0.1 : 0));
+    self.valence = clamp(self.valence - (late ? 0.05 : 0));
     self.energy = clamp(self.energy - (late ? 0.15 : 0.03));
-    self.interest = clamp(self.interest + (osuTopic ? 0.35 : question ? 0.15 : 0.03));
+    self.interest = clamp(self.interest + 0.03);
     self.updatedAt = at;
 
     let person = groupState.people[String(event.userId)];
@@ -291,7 +288,6 @@ export function observeMessage(event: BotEvent, options: { schedule?: boolean } 
       replyTo: event.replyMessageId || '',
       imageCount: event.images?.length || 0,
       direct,
-      question,
     });
     if (runtime.pending.length > MAX_PENDING) runtime.pending.splice(0, runtime.pending.length - MAX_PENDING);
     groupState.updatedAt = at;
@@ -466,7 +462,6 @@ async function observeWithModel(db: any, state: PresenceState, group: PresenceGr
       nickname: message.nickname,
       text: message.text.slice(0, 300),
       direct: message.direct,
-      question: message.question,
       images: message.imageCount,
       at: message.at,
     })),

@@ -1,47 +1,102 @@
-// Recommend filter translation.
-//
-// Stage 1 (pippi's tool loop) decides that the player wants beatmap
-// recommendations. Stage 2 (this module) turns the player's natural-language
-// constraints into one canonical statement, which a deterministic parser then
-// converts into structured filters. Filters are applied against mod-adjusted
-// values (DT/HR change AR/BPM/star), so the pure BPM speed math also lives
-// here where it can be unit-tested without the engine.
+// Shared by the model tool schema, argument guard and recommendation engine.
+// The model supplies structured limits. The engine compares actual map stats.
+const limits = {
+  bpm:     { label: 'BPM', min: 1, max: 1000 },
+  ar:      { label: 'AR', min: 0, max: 11 },
+  cs:      { label: 'CS', min: 0, max: 10 },
+  od:      { label: 'OD', min: 0, max: 10 },
+  hp:      { label: 'HP', min: 0, max: 10 },
+  star:    { label: '星数', min: 0, max: 20 },
+  length:  { label: '时长（秒）', min: 1, max: 36000 },
+  similar: { label: '同分段人数', min: 0, max: 500 },
+} as const;
+type Metric = keyof typeof limits;
+type Bound = `${Metric}${'Min' | 'Max'}`;
+const metrics = Object.keys(limits) as Metric[];
+const modFields = {
+  forbidMods: '排除这些 Mod 中的任意一个。排除加速填 ["DT"]，也会排除 NC。',
+  requireMods: '必须包含所有指定 Mod。只要无 Mod 填 ["NM"]。',
+  preferMods: '尽量优先，允许其他组合。只在玩家表达偏好而非硬性要求时使用。',
+} as const;
+const modKeys = Object.keys(modFields) as (keyof typeof modFields)[];
+const knownMods = ['NC', 'DT', 'HD', 'HR', 'HT', 'EZ', 'FL', 'SO', 'NF', 'SD', 'PF', 'NM'];
 
-import { completeChat } from '../bot/llm.js';
+export type RecommendFilters = Partial<Record<Bound, number>> &
+  Partial<Record<keyof typeof modFields, string[]>> & { playable?: boolean };
 
-export const OSU_FILTER_MODEL = 'deepseek-v4-flash';
-
-export interface RecommendFilters {
-  bpmMin?: number;
-  bpmMax?: number;
-  arMin?: number;
-  arMax?: number;
-  csMin?: number;
-  csMax?: number;
-  odMin?: number;
-  odMax?: number;
-  hpMin?: number;
-  hpMax?: number;
-  starMin?: number;
-  starMax?: number;
-  lengthMin?: number;
-  lengthMax?: number;
-  similarMin?: number;
-  similarMax?: number;
-  /** "能打/打得动" — engine caps candidates at the player's Top star × 1.1. */
-  playable?: boolean;
-  forbidMods?: string[];
-  preferMods?: string[];
+const properties: Record<string, unknown> = {
+  playable: { type: 'boolean', description: '希望在目标玩家能打的范围内时填 true，按该玩家的成绩收紧难度。' },
+};
+for (const key of metrics) {
+  const { label, min, max } = limits[key];
+  for (const side of ['Min', 'Max'] as const) {
+    properties[key + side] = {
+      type: key === 'similar' || key === 'length' ? 'integer' : 'number',
+      minimum: min, maximum: max,
+      description: label + (side === 'Min' ? '下限（含）' : '上限（含）'),
+    };
+  }
+}
+for (const key of modKeys) {
+  properties[key] = {
+    type: 'array', items: { type: 'string', enum: knownMods }, description: modFields[key],
+  };
 }
 
-export function isEmptyFilters(f: RecommendFilters | undefined | null): boolean {
-  if (!f) return true;
-  return !f.bpmMin && !f.bpmMax && !f.arMin && !f.arMax &&
-    !f.csMin && !f.csMax && !f.odMin && !f.odMax && !f.hpMin && !f.hpMax &&
-    !f.starMin && !f.starMax && !f.lengthMin && !f.lengthMax &&
-    !f.similarMin && !f.similarMax &&
-    !f.playable &&
-    !f.forbidMods?.length && !f.preferMods?.length;
+export const recommendFilterSchema = {
+  type: 'object',
+  description: '仅推图使用。根据当前对话直接填筛选条件，数值按应用 Mod 后计算。两分钟以内填 lengthMax=120，五颗星以内填 starMax=5。组合 Mod 分开填。只填对方要求的字段，无条件可省略。条件矛盾或无法表达时先说明或追问，不要擅自放宽。',
+  properties,
+  additionalProperties: false,
+};
+
+export function candidateHasMod(mods: string[], mod: string): boolean {
+  if (mod === 'NM') return mods.length === 0 || mods.every(value => value === 'NM');
+  return mods.includes(mod) || (mod === 'DT' && mods.includes('NC')) || (mod === 'SD' && mods.includes('PF'));
+}
+
+export function validateRecommendFilters(value: unknown): string | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return 'filters 必须是筛选条件对象';
+  if (Object.keys(value).some(key => !Object.hasOwn(properties, key))) return 'filters 含有未支持的条件，请按工具参数修正';
+  const filters = value as RecommendFilters;
+  if ('playable' in filters && typeof filters.playable !== 'boolean') return 'playable 必须是布尔值';
+  for (const key of metrics) {
+    const { label, min, max } = limits[key];
+    const lo = filters[`${key}Min`];
+    const hi = filters[`${key}Max`];
+    for (const bound of [lo, hi]) {
+      if (bound === undefined) continue;
+      if (!Number.isFinite(bound) || bound < min || bound > max) return `${label}必须是 ${min} 到 ${max} 之间的数值`;
+      if ((key === 'length' || key === 'similar') && !Number.isInteger(bound)) return label + '必须是整数';
+    }
+    if (lo !== undefined && hi !== undefined && lo > hi) return label + '下限不能大于上限';
+  }
+  for (const key of modKeys) {
+    const mods = filters[key];
+    if (mods !== undefined && (!Array.isArray(mods) || mods.some(mod => !knownMods.includes(mod)))) {
+      return key + ' 必须是支持的 Mod 数组，组合请拆开填写';
+    }
+  }
+  const wanted = [...(filters.requireMods || []), ...(filters.preferMods || [])];
+  if (wanted.length && filters.forbidMods?.some(mod => candidateHasMod(wanted, mod) || wanted.includes(mod))) {
+    return '要求或偏好的 Mod 与排除条件冲突';
+  }
+  if ((wanted.includes('NM') && wanted.some(mod => mod !== 'NM')) ||
+      (wanted.includes('HR') && wanted.includes('EZ')) ||
+      (wanted.includes('HT') && candidateHasMod(wanted, 'DT'))) return '指定的 Mod 无法同时使用';
+  return null;
+}
+
+export function isEmptyFilters(filters?: RecommendFilters | null): boolean {
+  return !filters || !filters.playable && !modKeys.some(key => filters[key]?.length)
+    && !metrics.some(key => filters[`${key}Min`] !== undefined || filters[`${key}Max`] !== undefined);
+}
+
+// Order of JSON fields and Mod names has no effect on the requested maps.
+export function recommendFilterKey(filters?: RecommendFilters): string {
+  if (!filters || isEmptyFilters(filters)) return '';
+  const entries = Object.entries(filters).sort(([a], [b]) => a.localeCompare(b));
+  return JSON.stringify(entries.map(([key, value]) => [key, Array.isArray(value) ? [...new Set(value)].sort() : value]));
 }
 
 export function applyModBpm(baseBpm: number, mods: string[] = []): number {
@@ -53,58 +108,16 @@ export function applyModBpm(baseBpm: number, mods: string[] = []): number {
   return Math.round(baseBpm * multiplier * 100) / 100;
 }
 
-const FIELD_LABELS: Record<string, string> = {
-  bpm: 'BPM',
-  ar: 'AR',
-  cs: 'CS',
-  od: 'OD',
-  hp: 'HP',
-  star: '星数',
-  length: '时长',
-  similar: '同分段人数',
-};
-
-const FIELD_MIN: Record<string, number> = { bpm: 1, ar: 0, cs: 0, od: 0, hp: 0, star: 0, length: 1, similar: 0 };
-const FIELD_MAX: Record<string, number> = {
-  bpm: 1000, ar: 11, cs: 10, od: 10, hp: 10, star: 20, length: 36000, similar: 500,
-};
-
-const FIELD_KEY: Record<string, { min: string; max: string }> = {
-  bpm: { min: 'bpmMin', max: 'bpmMax' },
-  ar: { min: 'arMin', max: 'arMax' },
-  cs: { min: 'csMin', max: 'csMax' },
-  od: { min: 'odMin', max: 'odMax' },
-  hp: { min: 'hpMin', max: 'hpMax' },
-  star: { min: 'starMin', max: 'starMax' },
-  length: { min: 'lengthMin', max: 'lengthMax' },
-  similar: { min: 'similarMin', max: 'similarMax' },
-};
-
-const KNOWN_MOD_COMBOS = ['NC', 'DT', 'HD', 'HR', 'HT', 'EZ', 'FL', 'SO', 'NF'];
-
-function splitModCombo(combo: string): string[] | null {
+export function splitModCombo(combo: string): string[] | null {
   const out: string[] = [];
   let rest = String(combo || '').toUpperCase();
   while (rest) {
-    const hit = KNOWN_MOD_COMBOS.find((mod) => rest.startsWith(mod));
+    const hit = knownMods.find((mod) => rest.startsWith(mod));
     if (!hit) return null;
     out.push(hit);
     rest = rest.slice(hit.length);
   }
   return out.length ? out : null;
-}
-
-export { splitModCombo };
-
-function normalizeStatement(raw: string): string {
-  return String(raw || '')
-    .replace(/```[a-z]*/gi, '')
-    .replace(/```/g, '')
-    .replace(/[，、;；]/g, ' ')
-    .replace(/[＜＞≤≥]/g, (ch) => ({ '＜': '<', '＞': '>', '≤': '<=', '≥': '>=' })[ch] || ch)
-    .replace(/^\s*recommend\s*/i, '')
-    .replace(/\s+/g, ' ')
-    .trim();
 }
 
 // ── Mod-adjusted stat conversion ──
@@ -197,194 +210,18 @@ export function applyModStats(base: BaseBeatmapStats, mods: string[] = []): ModA
   };
 }
 
-function clampBounds(field: string, min: number | undefined, max: number | undefined): string | null {
-  const lo = FIELD_MIN[field];
-  const hi = FIELD_MAX[field];
-  if (min !== undefined && (min < lo || min > hi)) return `${FIELD_LABELS[field]} 下限 ${min} 超出 ${lo}-${hi}`;
-  if (max !== undefined && (max < lo || max > hi)) return `${FIELD_LABELS[field]} 上限 ${max} 超出 ${lo}-${hi}`;
-  if (min !== undefined && max !== undefined && min > max) {
-    return `${FIELD_LABELS[field]} 区间矛盾（${min} > ${max}）`;
-  }
-  return null;
-}
-
-export function parseRecommendStatement(raw: string): {
-  ok: boolean;
-  filters: RecommendFilters;
-  reason?: string;
-} {
-  const statement = normalizeStatement(raw);
-  if (!statement) return { ok: false, filters: {}, reason: '空语句' };
-  if (/^invalid\b/i.test(statement) || /无法理解|条件矛盾|看不懂/i.test(statement)) {
-    return { ok: false, filters: {}, reason: statement.replace(/^invalid\s*[:：]?\s*/i, '') || '条件无效' };
-  }
-
-  const filters: RecommendFilters = {};
-  const mods: { forbid: string[]; prefer: string[] } = { forbid: [], prefer: [] };
-
-  if (/\bplayable\b/i.test(statement)) {
-    filters.playable = true;
-  }
-
-  // 9<ar<10.3 / 9<=ar<=10.3
-  const rangeRe = /(\d+(?:\.\d+)?)\s*(?:<|<=)\s*(ar|bpm|cs|od|hp|star|length|similar)\s*(?:<|<=)\s*(\d+(?:\.\d+)?)/g;
-  let m: RegExpExecArray | null;
-  while ((m = rangeRe.exec(statement)) !== null) {
-    const field = m[2];
-    const lo = Number(m[1]);
-    const hi = Number(m[3]);
-    const bad = clampBounds(field, lo, hi);
-    if (bad) return { ok: false, filters, reason: bad };
-    filters[FIELD_KEY[field].min] = lo;
-    filters[FIELD_KEY[field].max] = hi;
-  }
-
-  // ar>=9 / ar>9 / bpm<=180 / ar<10.3
-  const sideRe = /\b(ar|bpm|cs|od|hp|star|length|similar)\s*(>=|<=|>|<)\s*(\d+(?:\.\d+)?)/g;
-  while ((m = sideRe.exec(statement)) !== null) {
-    const field = m[1];
-    const value = Number(m[3]);
-    const key = FIELD_KEY[field];
-    const bad = clampBounds(field, m[2].startsWith('>') ? value : undefined, m[2].startsWith('<') ? value : undefined);
-    if (bad) return { ok: false, filters, reason: bad };
-    if (m[2] === '>=' || m[2] === '>') filters[key.min] = value;
-    else filters[key.max] = value;
-  }
-
-  // bpm 160-200 / ar 9~10.3
-  const dashRe = /\b(ar|bpm|cs|od|hp|star|length|similar)\s*(\d+(?:\.\d+)?)\s*(?:-|~|至)\s*(\d+(?:\.\d+)?)/g;
-  while ((m = dashRe.exec(statement)) !== null) {
-    const field = m[1];
-    const lo = Number(m[2]);
-    const hi = Number(m[3]);
-    const bad = clampBounds(field, lo, hi);
-    if (bad) return { ok: false, filters, reason: bad };
-    filters[FIELD_KEY[field].min] = lo;
-    filters[FIELD_KEY[field].max] = hi;
-  }
-
-  // no_dt / prefer_hd / no_dt prefer_hdhr
-  const modRe = /\b(no|prefer|only)_?([a-z]{2,8})\b/gi;
-  while ((m = modRe.exec(statement)) !== null) {
-    const kind = m[1].toLowerCase();
-    const modsList = splitModCombo(String(m[2] || ''));
-    if (!modsList) continue;
-    if (kind === 'no') mods.forbid.push(...modsList);
-    else mods.prefer.push(...modsList);
-  }
-
-  if (mods.forbid.length) filters.forbidMods = [...new Set(mods.forbid)];
-  if (mods.prefer.length) filters.preferMods = [...new Set(mods.prefer)];
-
-  const parsedAny = Object.keys(filters).length > 0;
-  if (!parsedAny) {
-    return { ok: false, filters, reason: `无法识别筛选语句：${statement}` };
-  }
-  const badSide = clampBounds('bpm', filters.bpmMin, filters.bpmMax) ||
-    clampBounds('ar', filters.arMin, filters.arMax) ||
-    clampBounds('cs', filters.csMin, filters.csMax) ||
-    clampBounds('od', filters.odMin, filters.odMax) ||
-    clampBounds('hp', filters.hpMin, filters.hpMax) ||
-    clampBounds('star', filters.starMin, filters.starMax) ||
-    clampBounds('length', filters.lengthMin, filters.lengthMax) ||
-    clampBounds('similar', filters.similarMin, filters.similarMax);
-  if (badSide) return { ok: false, filters, reason: badSide };
-
-  return { ok: true, filters };
-}
-
 export function describeFilters(filters: RecommendFilters): string {
-  if (isEmptyFilters(filters)) return '';
   const parts: string[] = [];
-  const fmt = (lo?: number, hi?: number) => {
-    if (lo !== undefined && hi !== undefined) return `${lo}-${hi}`;
-    if (lo !== undefined) return `≥${lo}`;
-    if (hi !== undefined) return `≤${hi}`;
-    return '';
-  };
-  const add = (label: string, lo?: number, hi?: number) => {
-    const v = fmt(lo, hi);
-    if (v) parts.push(`${label} ${v}`);
-  };
-  add('BPM', filters.bpmMin, filters.bpmMax);
-  add('AR', filters.arMin, filters.arMax);
-  add('CS', filters.csMin, filters.csMax);
-  add('OD', filters.odMin, filters.odMax);
-  add('HP', filters.hpMin, filters.hpMax);
-  add('星数', filters.starMin, filters.starMax);
-  add('时长', filters.lengthMin, filters.lengthMax);
-  add('同分段人数', filters.similarMin, filters.similarMax);
+  for (const key of metrics) {
+    const lo = filters[`${key}Min`];
+    const hi = filters[`${key}Max`];
+    if (lo === undefined && hi === undefined) continue;
+    const range = lo === undefined ? `≤${hi}` : hi === undefined ? `≥${lo}` : `${lo}–${hi}`;
+    parts.push(`${limits[key].label} ${range}`);
+  }
   if (filters.playable) parts.push('能打的范围');
-  if (filters.forbidMods?.length) parts.push(`不带 ${filters.forbidMods.join('')}`);
-  if (filters.preferMods?.length) parts.push(`偏好 ${filters.preferMods.join('')}`);
+  if (filters.forbidMods?.length) parts.push(`不带 ${filters.forbidMods.join('、')}`);
+  if (filters.requireMods?.length) parts.push(`要求 ${filters.requireMods.join('+')}`);
+  if (filters.preferMods?.length) parts.push(`偏好 ${filters.preferMods.join('+')}`);
   return parts.join('，');
-}
-
-const FILTER_HINT_RE =
-  /\d+\s*(bpm|星|秒|分|分钟)|(bpm|ar|cs|od|hp|star|mod|dt|hd|hr|nc|ht|ez|fl)\b|(星数|难度|难|简单|容易|轻松|低星|高星|时长|长度|读图|速度|同分段|同段|热度|热门|冷门|多人|少人|能打|打得动|玩得动|[<>≤≥])/i;
-
-const TRANSLATOR_SYSTEM = [
-  '你是 osu! 谱面推荐筛选翻译器。把玩家对谱面的限制翻译成一行规范语句，格式：',
-  'recommend 条件1 条件2 ...',
-  '支持字段：bpm、ar（读图速度 0-11）、cs、od、hp、star（星数）、length（时长，秒）、similar（同分段玩家数，热度）。',
-  '区间写法：9<ar<10.3、160<bpm<200；单边写法：bpm<=180、ar>=9、star>=6。',
-  'similar 写法：similar>=10（同分段超过 10 人在打）、similar<=5（冷门一点）。',
-  '玩家说“能打/打得动/别太难/符合水平”时输出 playable（引擎会按该玩家 Top 星数收紧上限，不要再猜具体星数）。',
-  '中文说法也支持：180以下/不超过180=bpm<=180；9以上=ar>=9；“难/高星/低星/简单/轻松”等按星数翻译成合理区间（如 star<=5、star>=7）。',
-  'Mod 偏好写法：no_dt（不要 DT）、no_hr、prefer_dt、prefer_hdhr。',
-  '规则：',
-  '- 玩家没提到的字段一律不出现；',
-  '- 过滤依据是带 Mod 后的实际数值（例如 DT 后 BPM 会变快、AR 会变高），你只需要忠实翻译用户意图；',
-  '- 只输出这一行，不要解释、不要换行、不要 JSON；',
-  '- 玩家条件矛盾或无法理解时，只输出 INVALID：简短原因。',
-].join('\n');
-
-export async function translateRecommendFilters(
-  text: string,
-  db: any,
-): Promise<{
-  ok: boolean;
-  filters: RecommendFilters;
-  statement: string;
-  usedLlm: boolean;
-  reason?: string;
-}> {
-  const userText = String(text || '').trim();
-  if (!FILTER_HINT_RE.test(userText)) {
-    return { ok: true, filters: {}, statement: '', usedLlm: false };
-  }
-
-  let result;
-  try {
-    result = await completeChat(db, {
-      model: OSU_FILTER_MODEL,
-      messages: [
-        { role: 'system', content: TRANSLATOR_SYSTEM },
-        { role: 'user', content: userText },
-      ],
-      temperature: 0,
-      maxTokens: 240,
-      timeoutMs: 20_000,
-      requestMaxRetries: 1,
-      label: '推荐筛选翻译',
-    });
-  } catch (error) {
-    return {
-      ok: false,
-      filters: {},
-      statement: '',
-      usedLlm: true,
-      reason: `筛选翻译服务暂时不可用：${String((error as Error)?.message || error)}`,
-    };
-  }
-
-  const statement = normalizeStatement(String(result?.text || ''));
-  if (!statement) {
-    return { ok: false, filters: {}, statement: '', usedLlm: true, reason: '筛选翻译返回为空' };
-  }
-  const parsed = parseRecommendStatement(statement);
-  if (!parsed.ok) {
-    return { ok: false, filters: {}, statement, usedLlm: true, reason: parsed.reason };
-  }
-  return { ok: true, filters: parsed.filters, statement, usedLlm: true };
 }

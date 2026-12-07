@@ -4,10 +4,11 @@ import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { readDb } from '../store.js';
 import { resolveLocalQuote } from '../messageFacts.js';
-import { normalizeMessage, extractImageInputs, extractReplyMessageId, extractAtTargets, asksToInspectVisual } from './cleaning.js';
+import { normalizeMessage, extractImageInputs, extractReplyMessageId, extractAtTargets } from './cleaning.js';
 import { looksLikeToolCallMarkup } from '../bots/guard.js';
 import { chatAdmissionReason, replyLimitReason } from './social/policy.js';
-import { recentVisionImageMessages, shouldUseRecentVisionImage } from './gate.js';
+import { recentVisionImageMessages } from './gate.js';
+import { isQqImageHost } from './llm.js';
 import { modelSupportsVision } from './prompt.js';
 
 let stickerReplyCapabilityWarningLogged = false;
@@ -114,13 +115,7 @@ export function compactDirectToolLead(text, directContent = '') {
   if (!cleaned) return '';
   if (looksLikeToolCallMarkup(cleaned)) return '';
 
-  // Must contain at least one letter or digit — pure punctuation/emoji → fallback
-  if (!/[\p{L}\p{N}]/u.test(cleaned)) return '';
-
-  // Data-like fragments (starts with #N or contains dense numbers/pipes) → fallback
-  if (/^(?:#\d+\b|[-•]\s)/u.test(cleaned)) return '';
-
-  // Let the LLM's full evaluation through — just check it's not raw data regurgitation
+  // Suppress a repeated copy of the host payload. Leave the wording to the model.
   const normalizedCleaned = cleaned.replace(/\s+/g, '');
   const normalizedDirect = String(directContent || '').replace(/\s+/g, '');
   if (normalizedCleaned.length >= 8 && normalizedDirect.startsWith(normalizedCleaned)) {
@@ -138,7 +133,6 @@ export async function decideReply({ db, group, userPolicy, text, mentioned, user
   const blocked = chatAdmissionReason(preview, event, mentioned) || replyLimitReason(preview, event);
   if (blocked) return { shouldReply: false, reason: blocked };
   if (!mentioned) return { shouldReply: false, pendingAssessment: true, reason: '等待 LLM 根据对话判断参与，不按字数或标点评分' };
-  if (asksToInspectVisual(text) && !modelSupportsVision(db)) return { shouldReply: true, reason: '当前模型不支持视觉识别', visualLimitation: true };
   return { shouldReply: true, reason: '有人 @ 或叫到了机器人' };
 }
 
@@ -192,19 +186,45 @@ export function collectEventVisionImages(event) {
   });
 }
 
-/**
- * Resolve the images this turn's model should see. Current/quoted images win;
- * only when there are none do we fall back to the recent same-speaker image
- * window. Keeping the selection here makes the provenance rule testable without
- * changing how prompt.ts describes the chosen images.
- */
 export function resolveConversationVisionImages(db, event) {
-  let images = modelSupportsVision(db) ? collectEventVisionImages(event) : [];
-  if (images.length === 0 && shouldUseRecentVisionImage(db, event)) {
-    const contextImages = recentVisionImageMessages(db, event, 10);
-    if (contextImages.length > 0) images = contextImages[0].media.images.slice(0, 1);
-  }
-  return images;
+  return modelSupportsVision(db) ? collectEventVisionImages(event) : [];
+}
+
+function recentImageCandidate(db, event) {
+  if (!modelSupportsVision(db) || event.replyMessageId || event.quotedMessage || event.images?.length) return null;
+  const [message] = recentVisionImageMessages(db, event);
+  const url = message?.media?.images?.[0]?.url;
+  if (!message?.id || !url || !isQqImageHost(url)) return null;
+  const source = new URL(url);
+  if (!['http:', 'https:'].includes(source.protocol) || source.username || source.password) return null;
+  return { id: message.id, url };
+}
+
+// No model-supplied sender, message ID, URL or file path. Recheck visibility
+// when called, and only pass pixels to the next model request.
+export function recentImageToolForTurn(db, event) {
+  const candidate = recentImageCandidate(db, event);
+  if (!candidate) return null;
+  return {
+    tool: {
+      type: 'function',
+      function: {
+        name: 'inspect_recent_image',
+        description: '需要回看时，查看当前发言者在本会话近十分钟内最近一次发图的第一张。只供你看，不会转发。',
+        parameters: { type: 'object', properties: {}, additionalProperties: false },
+      },
+    },
+    execute(currentDb, toolCallId: string) {
+      const current = recentImageCandidate(currentDb, event);
+      if (!current || current.id !== candidate.id || current.url !== candidate.url) {
+        return { toolCallId, ok: false, content: '该图片已不可读取。', error: 'image_unavailable' };
+      }
+      return {
+        toolCallId, ok: true, content: '已请求附上当前发言者之前发的图片。只根据实际可见的画面回答。',
+        metadata: { visionImages: [{ type: 'image', url: current.url }] },
+      };
+    },
+  };
 }
 
 /**

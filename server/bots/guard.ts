@@ -2,6 +2,8 @@
 // The LLM can ONLY request whitelisted operations. Everything else is rejected.
 // NO file system access, NO shell execution, NO config modification.
 import type { AllowedOperation, AllowedOperationType } from './types.js';
+import { validateRecommendFilters } from '../osu/recommendFilters.js';
+import { parseScoreCardArgs } from './scoreCardArgs.js';
 import {
   BEATMAP_CAPABILITY_NAMES,
   BEATMAP_ID_PARAM,
@@ -65,6 +67,17 @@ function validatePlayerText(value: string, label: string, required: boolean): st
   if (hasControlCharacters(value)) return `${label}包含控制字符`;
   if (/\[CQ:/i.test(value)) return `${label}包含不允许的消息代码`;
   return null;
+}
+
+export function parseComparisonPlayers(params: Record<string, unknown>): [string, string] {
+  const player = (side: 'left' | 'right') => {
+    const raw = params[side];
+    if (typeof raw !== 'string' || !raw.trim()) throw new Error(`对比需要 ${side} 玩家名`);
+    const error = validatePlayerText(raw, side, true);
+    if (error) throw new Error(error);
+    return raw.trim();
+  };
+  return [player('left'), player('right')];
 }
 
 function hasOwnParam(params: Record<string, unknown>, key: string): boolean {
@@ -158,6 +171,24 @@ export function validateOperation(op: AllowedOperation): { ok: true } | { ok: fa
       if (!capability || !isCallableCapability(capability)) {
         return { ok: false, reason: `无效的查询类型: ${capability || '(空)'}` };
       }
+      // Required fields apply to player queries and image tools as well as maps.
+      for (const name of queryOsuParamNames()) {
+        const param = queryOsuParam(name);
+        if (param && queryOsuParamRequiredFor(param, capability) && !hasOwnParam(op.params, name)) {
+          return { ok: false, reason: `${capability} ${param.missingMessage || '需要 ' + name}` };
+        }
+      }
+      try {
+        if (capability === 'score_image') parseScoreCardArgs(op.params);
+        if (capability === 'compare_skill' || capability === 'skill_compare_image') parseComparisonPlayers(op.params);
+      } catch (error) {
+        return { ok: false, reason: (error as Error).message };
+      }
+      if (Object.hasOwn(op.params, 'filters')) {
+        if (capability !== 'recommend') return { ok: false, reason: 'filters 只适用于推图' };
+        const reason = validateRecommendFilters(op.params.filters);
+        if (reason) return { ok: false, reason };
+      }
       if (hasOwnParam(op.params, 'compact') && typeof op.params.compact !== 'boolean') {
         return { ok: false, reason: 'compact 参数必须是布尔值' };
       }
@@ -179,18 +210,6 @@ export function validateOperation(op: AllowedOperation): { ok: true } | { ok: fa
       // Player-family params and beatmap-family params are rejected separately
       // so the error ordering matches the pre-catalog behavior exactly.
       if (BEATMAP_CAPABILITY_NAMES.has(capability)) {
-        // Required parameters are declared in the catalog; today only
-        // beatmap_id is required for the three beatmap capabilities.
-        for (const paramName of queryOsuParamNames()) {
-          const param = queryOsuParam(paramName);
-          if (
-            param?.missingMessage &&
-            queryOsuParamRequiredFor(param, capability) &&
-            !hasOwnParam(op.params, paramName)
-          ) {
-            return { ok: false, reason: `${capability} ${param.missingMessage}` };
-          }
-        }
         if (hasOwnParam(op.params, BEATMAP_ID_PARAM)) {
           const beatmapId = parseBpRankParam(op.params[BEATMAP_ID_PARAM]);
           if (beatmapId === null || beatmapId < 1) {
@@ -471,6 +490,11 @@ export function parseToolCallMarkup(text: string): ParsedToolMarkupCall[] {
       let parsedValue: unknown = raw;
       if (raw === 'true') parsedValue = true;
       else if (raw === 'false') parsedValue = false;
+      else if (key === 'filters') {
+        // Some providers serialize a nested parameter as JSON inside DSML.
+        // Leave malformed input intact so the same argument guard rejects it.
+        try { parsedValue = JSON.parse(raw); } catch { /* validated above */ }
+      }
       args[key] = parsedValue;
     }
     if (name) calls.push({ name, args });

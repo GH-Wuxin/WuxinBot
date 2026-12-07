@@ -18,6 +18,7 @@ const calls = { chat: [], images: [], qq: [], media: [] };
 const nativeFetch = globalThis.fetch;
 let plan;
 let modelReply;
+let firstCall;
 const drawAcknowledgement = '我先把这张排上，出图再来回你。';
 const drawStatusReply = '这次的画图请求没完成，我没有换个版本继续画。';
 let delayedGeneration;
@@ -41,9 +42,10 @@ globalThis.fetch = async (input, init) => {
     calls.chat.push(request);
     const { model } = request;
     const status = JSON.stringify(request).includes('【Pippi 状态回复】');
-    const tool = plan === undefined || status ? undefined : {
-      id: 'draw-call', name: 'Draw', arguments: JSON.stringify(plan), type: 'function',
-    };
+    const tool = status ? undefined : firstCall && calls.chat.length === 1 ? firstCall :
+      plan === undefined ? undefined : {
+        id: 'draw-call', name: 'Draw', arguments: JSON.stringify(plan), type: 'function',
+      };
     const publicText = tool ? '' : status ? drawStatusReply : modelReply || '可以做成白底，不过原配色也不错。';
     if (request.stream) {
       const chunk = { id: 'stream-fixture', model,
@@ -55,7 +57,7 @@ globalThis.fetch = async (input, init) => {
     }
     if (address.pathname.endsWith('/responses')) {
       return json({ id: 'response-fixture', status: 'completed', model,
-        output: tool ? [{ type: 'function_call', call_id: 'draw-call', name: tool.name, arguments: tool.arguments, status: 'completed' }] :
+        output: tool ? [{ type: 'function_call', call_id: tool.id, name: tool.name, arguments: tool.arguments, status: 'completed' }] :
           [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: publicText }] }],
         usage: { input_tokens: 100, output_tokens: 30, total_tokens: 130 } });
     }
@@ -131,6 +133,7 @@ const quoted = id => ({ type: 'reply', data: { id: String(id) } });
 const reset = (next) => {
   plan = next === undefined ? undefined : { acknowledgement: drawAcknowledgement, ...next };
   modelReply = undefined;
+  firstCall = undefined;
   delayedGeneration = undefined;
   quoteResult = undefined;
   imageResponseStatus = 200;
@@ -158,6 +161,70 @@ test('only enabled group exposes the extra system prompt and Draw, discussion us
   assert.ok(calls.chat[0].tools.some(t => (t?.name || t?.function?.name) === 'Draw'));
   assert.equal(calls.images.length, 0);
   updateDb(db => { db.settings.socialV2Enabled = true; });
+});
+
+test('OneBot keeps drawing available for requests that also mention maps, BP or another bot', async () => {
+  for (const [id, text] of [
+    [1071, '给我来张图，画一只在睡觉的猫'],
+    [1072, '画一张我的 BP1 拟人图'],
+    [1073, '画一只叫 Kanon 的猫'],
+  ]) {
+    reset({ prompt: text });
+    const result = await emit(id, GROUP_ON, text);
+    assert.equal(result.result.replied, true);
+    await waitFor(() => calls.qq.length === 2);
+    await waitForBackgroundTasks(5000);
+    assert.equal(calls.chat.length, 1, 'no classifier or forced second tool loop');
+    assert.ok(calls.chat[0].tools.some(t => (t.name || t.function?.name) === 'Draw'));
+    assert.equal(calls.images.length, 1);
+    assert.equal(calls.images[0].args.prompt, text);
+  }
+});
+
+test('a quoted BP example can be translated directly even when drawing is enabled', async () => {
+  reset();
+  modelReply = 'Look up my top play.';
+  await emit(1074, GROUP_ON, '帮我把“查我的 BP1”翻译成英文');
+  assert.equal(calls.chat.length, 1);
+  assert.equal(calls.images.length, 0);
+  assert.ok(calls.chat[0].tools.some(t => (t.name || t.function?.name) === 'Draw'));
+  assert.ok(calls.qq[0].message.endsWith(modelReply));
+});
+
+test('a follow-up image is fetched only when the model asks, and stays out of QQ delivery', async () => {
+  const { visionMode, memoryEnabled, socialV2Enabled, tokenSavingMode } = readDb().settings;
+  try {
+    updateDb(db => Object.assign(db.settings, { visionMode: 'on', memoryEnabled: false, socialV2Enabled: false }));
+    reset();
+    await emit(1075, GROUP_ON, '先发张图', [img('https://gchat.qpic.cn/earlier')]);
+    await waitForBackgroundTasks(5000);
+    reset();
+    await emit(1076, GROUP_ON, '把“看看上面的图”翻成英文');
+    assert.equal(calls.chat.length, 1);
+    assert.deepEqual(calls.media, []);
+    assert.ok(calls.chat[0].tools.some(t => (t.name || t.function?.name) === 'inspect_recent_image'));
+
+    for (const saving of [false, true]) {
+      updateDb(db => { db.settings.tokenSavingMode = saving; });
+      reset();
+      firstCall = { id: 'look-back', name: 'inspect_recent_image', arguments: '{}', type: 'function' };
+      modelReply = '这张的背景很浅。';
+      await emit(saving ? 1078 : 1077, GROUP_ON, '边缘是什么颜色？');
+      assert.equal(calls.chat.length, 2);
+      assert.deepEqual(calls.media, ['/earlier']);
+      assert.ok(!JSON.stringify(calls.chat[0]).includes('data:image/'));
+      assert.ok(JSON.stringify(calls.chat[1]).includes('data:image/'));
+      assert.equal(calls.qq.length, 1);
+      assert.ok(calls.qq[0].message.endsWith(modelReply));
+      assert.ok(!calls.qq[0].message.includes('[CQ:image'));
+      if (saving) {
+        const names = calls.chat[0].tools.map(t => t.name || t.function?.name);
+        assert.ok(!names.includes('osu_get_recent_score') && !names.includes('inspect_message'));
+      }
+    }
+  } finally {
+    updateDb(db => Object.assign(db.settings, { visionMode, memoryEnabled, socialV2Enabled, tokenSavingMode }));
+  }
 });
 
 test('natural-language OneBot entry: one LLM call, default 2.6, message pipeline returns before image settles', async () => {

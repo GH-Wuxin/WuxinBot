@@ -23,9 +23,12 @@ import {
 } from './api.js';
 import {
   applyModStats,
+  candidateHasMod,
   describeFilters,
   isEmptyFilters,
+  recommendFilterKey,
   splitModCombo,
+  validateRecommendFilters,
 } from './recommendFilters.js';
 import type { RecommendFilters } from './recommendFilters.js';
 import type { OsuScore, OsuUser } from './types.js';
@@ -278,15 +281,6 @@ interface CandidateCacheEntry {
   topMods?: string[];
 }
 
-function candidateCacheGet(osuUserId: number): CandidateCacheEntry | null {
-  const entry = cacheGet<CandidateCacheEntry>(`reco:${osuUserId}`);
-  return entry || null;
-}
-
-function candidateCacheSet(osuUserId: number, entry: CandidateCacheEntry): void {
-  cacheSet(`reco:${osuUserId}`, entry, CANDIDATE_CACHE_TTL_MS);
-}
-
 // ── Preference helpers ──
 
 function playerPreferredMods(db: any, username: string): string[] {
@@ -301,19 +295,33 @@ function playerPreferredMods(db: any, username: string): string[] {
   return [];
 }
 
-function candidateHasMod(modsList: string[], mod: string): boolean {
-  return modsList.includes(mod) || (mod === 'DT' && modsList.includes('NC'));
+function matchesMods(mods: string[], filters?: RecommendFilters): boolean {
+  return !filters?.forbidMods?.some(mod => candidateHasMod(mods, mod))
+    && (!filters?.requireMods || filters.requireMods.every(mod => candidateHasMod(mods, mod)));
 }
 
-function candidateFromScore(score: OsuScore): RecommendCandidate | null {
+function candidateFromScore(score: OsuScore, filters?: RecommendFilters): RecommendCandidate | null {
   const beatmap = score.beatmap;
+  if (filters) {
+    // The display uses zero for absent stats. Never count that placeholder as
+    // a match for an upper bound. AR, CS, OD and HP can genuinely be zero.
+    const known = (value: unknown, min?: number, max?: number, positive = false) =>
+      (min === undefined && max === undefined) ||
+      (typeof value === 'number' && Number.isFinite(value) && (positive ? value > 0 : value >= 0));
+    if (!known(beatmap?.bpm, filters.bpmMin, filters.bpmMax, true) ||
+        !known(beatmap?.total_length, filters.lengthMin, filters.lengthMax, true) ||
+        !known(beatmap?.difficulty_rating, filters.starMin, filters.starMax, true) ||
+        !known(beatmap?.ar, filters.arMin, filters.arMax) ||
+        !known(beatmap?.cs, filters.csMin, filters.csMax) ||
+        !known(beatmap?.accuracy, filters.odMin, filters.odMax) ||
+        !known(beatmap?.drain, filters.hpMin, filters.hpMax)) return null;
+  }
   const beatmapset = score.beatmapset || (beatmap as any)?.beatmapset;
   const beatmapId = Number(beatmap?.id || (score as any).beatmap_id || 0);
   if (!beatmapId) return null;
   const beatmapsetId = Number(beatmapset?.id || beatmap?.beatmapset_id || 0);
   const stars = Number(beatmap?.difficulty_rating || 0);
   const pp = Number(score.pp || 0);
-  const modKey = (score.mods || []).slice().sort().join('');
   return {
     beatmapId,
     beatmapsetId,
@@ -331,7 +339,7 @@ function candidateFromScore(score: OsuScore): RecommendCandidate | null {
     od: Number(beatmap?.accuracy || 0),
     hp: Number(beatmap?.drain || 0),
     totalLength: Number(beatmap?.total_length || 0),
-    mods: modKey ? splitModCombo(modKey) || [] : [],
+    mods: (score.mods || []).map(mod => String(mod).toUpperCase()).filter(mod => mod !== 'NM').sort(),
     pp,
     similarCount: 0,
   };
@@ -347,6 +355,14 @@ function needsModAdjustedFilters(filters: RecommendFilters | undefined): boolean
     filters.odMin !== undefined || filters.odMax !== undefined ||
     filters.hpMin !== undefined || filters.hpMax !== undefined ||
     filters.starMin !== undefined || filters.starMax !== undefined;
+}
+
+function localStats(candidate: RecommendCandidate) {
+  const { length, ...stats } = applyModStats({
+    ar: candidate.ar, cs: candidate.cs, od: candidate.od, hp: candidate.hp,
+    bpm: candidate.bpm, length: candidate.totalLength,
+  }, candidate.mods);
+  return { ...stats, totalLength: length };
 }
 
 async function enrichCandidateMods(candidate: RecommendCandidate): Promise<boolean> {
@@ -368,20 +384,7 @@ async function enrichCandidateMods(candidate: RecommendCandidate): Promise<boole
       starsOk = false;
     }
   }
-  const adjusted = applyModStats({
-    ar: candidate.ar,
-    cs: candidate.cs,
-    od: candidate.od,
-    hp: candidate.hp,
-    bpm: candidate.bpm,
-    length: candidate.totalLength,
-  }, candidate.mods);
-  candidate.ar = adjusted.ar;
-  candidate.cs = adjusted.cs;
-  candidate.od = adjusted.od;
-  candidate.hp = adjusted.hp;
-  candidate.bpm = adjusted.bpm;
-  candidate.totalLength = adjusted.length;
+  Object.assign(candidate, localStats(candidate));
   return starsOk;
 }
 
@@ -390,13 +393,14 @@ async function enrichCandidates(
   deadline: number,
   strict: boolean,
 ): Promise<RecommendCandidate[]> {
-  const out: RecommendCandidate[] = [];
-  await mapLimit(candidates, CONCURRENCY, async (c) => {
-    if (Date.now() > deadline) return;
+  // Keep ranking (including the requested Mod preference) independent of
+  // which attributes request finishes first.
+  const enriched = await mapLimit(candidates, CONCURRENCY, async (c) => {
+    if (Date.now() > deadline) return null;
     const ok = await enrichCandidateMods(c);
-    if (!strict || ok) out.push(c);
+    return !strict || ok ? c : null;
   });
-  return out;
+  return enriched.filter((c): c is RecommendCandidate => c !== null);
 }
 
 function inRange(value: number | undefined, min?: number, max?: number): boolean {
@@ -406,19 +410,21 @@ function inRange(value: number | undefined, min?: number, max?: number): boolean
   return true;
 }
 
-function matchesFilters(candidate: RecommendCandidate, filters: RecommendFilters | undefined): boolean {
-  if (isEmptyFilters(filters)) return true;
-  const f = filters as RecommendFilters;
-  if (!inRange(candidate.bpm, f.bpmMin, f.bpmMax)) return false;
-  if (!inRange(candidate.ar, f.arMin, f.arMax)) return false;
-  if (!inRange(candidate.cs, f.csMin, f.csMax)) return false;
-  if (!inRange(candidate.od, f.odMin, f.odMax)) return false;
-  if (!inRange(candidate.hp, f.hpMin, f.hpMax)) return false;
+function matchesLocalStats(candidate: ReturnType<typeof localStats>, f: RecommendFilters): boolean {
+  return inRange(candidate.bpm, f.bpmMin, f.bpmMax)
+    && inRange(candidate.ar, f.arMin, f.arMax)
+    && inRange(candidate.cs, f.csMin, f.csMax)
+    && inRange(candidate.od, f.odMin, f.odMax)
+    && inRange(candidate.hp, f.hpMin, f.hpMax)
+    && inRange(candidate.totalLength, f.lengthMin, f.lengthMax);
+}
+
+function matchesFilters(candidate: RecommendCandidate, f: RecommendFilters | undefined): boolean {
+  if (!f) return true;
+  if (!matchesLocalStats(candidate, f)) return false;
   if (!inRange(candidate.stars, f.starMin, f.starMax)) return false;
-  if (!inRange(candidate.totalLength, f.lengthMin, f.lengthMax)) return false;
   if (!inRange(candidate.similarCount, f.similarMin, f.similarMax)) return false;
-  if (f.forbidMods?.length && f.forbidMods.some((mod) => candidateHasMod(candidate.mods, mod))) return false;
-  return true;
+  return matchesMods(candidate.mods, f);
 }
 
 // ── Main engine ──
@@ -432,9 +438,12 @@ export async function recommendForPlayer(
     timeBudgetMs?: number;
     bypassCache?: boolean;
     filters?: RecommendFilters;
-    filterStatement?: string;
   } = {},
 ): Promise<RecommendResult> {
+  if (options.filters !== undefined) {
+    const error = validateRecommendFilters(options.filters);
+    if (error) throw new Error(error);
+  }
   const count = Math.min(Math.max(options.count ?? DEFAULT_COUNT, 1), MAX_COUNT);
   const deadline = Date.now() + (options.timeBudgetMs ?? TIME_BUDGET_MS);
   const startedAt = Date.now();
@@ -445,8 +454,10 @@ export async function recommendForPlayer(
     : await getUser(String(target.value), 'osu');
   apiCalls += 1;
 
+  // The pool is already ranked and pruned by the requested conditions.
+  const poolKey = `reco:${user.id}:${recommendFilterKey(options.filters)}`;
   if (!options.bypassCache) {
-    const cached = candidateCacheGet(user.id);
+    const cached = cacheGet<CandidateCacheEntry>(poolKey);
     if (cached) {
       const playableCap = options.filters?.playable && cached.topStarMax
         ? cached.topStarMax * 1.1
@@ -610,8 +621,13 @@ export async function recommendForPlayer(
         if (!beatmapId || ownBeatmapIds.has(beatmapId)) continue;
         const setId = Number(s.beatmapset?.id || s.beatmap?.beatmapset_id || 0);
         if (setId > 0 && (ownBeatmapsetIds.has(setId) || exclude.has(setId))) continue;
-        const base = candidateFromScore(s);
-        if (!base) continue;
+        const filters = options.filters;
+        const base = candidateFromScore(s, filters);
+        if (!base || !matchesMods(base.mods, filters)) continue;
+        // Apply locally knowable constraints before popularity ranking cuts
+        // the pool. Modded stars still require the bounded API lookup below.
+        if (filters && !matchesLocalStats(localStats(base), filters)) continue;
+        if (!base.mods.length && !inRange(base.stars, filters?.starMin, filters?.starMax)) continue;
         const stars = base.stars;
         if (stars > 0 && (stars < starsLower || stars > starsUpper)) continue;
         let entry = agg.get(beatmapId);
@@ -621,16 +637,18 @@ export async function recommendForPlayer(
         }
         entry.players.add(p.id);
         entry.pps.push(pp);
-        const modKey = (s.mods || []).slice().sort().join('');
+        const modKey = base.mods.join(',');
         entry.mods.set(modKey, (entry.mods.get(modKey) || 0) + 1);
       }
     });
 
     const preferred = playerPreferredMods(db, user.username);
     const filterPreferred = options.filters?.preferMods || [];
-    const candidates = [...agg.values()].map((entry) => {
+    const eligible = [...agg.values()].filter(entry =>
+      inRange(entry.players.size, options.filters?.similarMin, options.filters?.similarMax));
+    const candidates = eligible.map((entry) => {
       const mods = [...entry.mods.entries()].sort((a, b) => b[1] - a[1])[0];
-      const modsList = mods && mods[0] ? splitModCombo(mods[0]) || [] : [];
+      const modsList = mods?.[0] ? mods[0].split(',') : [];
       let score = entry.players.size * 100;
       const modOverlap = preferred.length > 0 && preferred.every((m) => candidateHasMod(modsList, m));
       if (modOverlap) score += 15;
@@ -682,9 +700,7 @@ export async function recommendForPlayer(
 
   if (result.length === 0 || finalCandidates.length === 0) {
     if (!isEmptyFilters(options.filters)) {
-      const filterText = options.filterStatement
-        ? `筛选条件（${options.filterStatement}）`
-        : `筛选条件（${describeFilters(options.filters)}）`;
+      const filterText = `筛选条件（${describeFilters(options.filters!)}）`;
       return {
         ok: false,
         candidates: [],
@@ -712,7 +728,7 @@ export async function recommendForPlayer(
     };
   }
 
-  candidateCacheSet(user.id, {
+  cacheSet(poolKey, {
     candidates: result,
     source,
     at: Date.now(),
@@ -721,7 +737,7 @@ export async function recommendForPlayer(
     topModdedStarMax,
     topModdedStarMean,
     topMods,
-  });
+  }, CANDIDATE_CACHE_TTL_MS);
   return {
     ok: true,
     candidates: finalCandidates,

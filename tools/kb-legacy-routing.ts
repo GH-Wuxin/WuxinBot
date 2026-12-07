@@ -1,10 +1,10 @@
-// Knowledge base v4.1 — deterministic closed-enum routing.
-//
-// Route decisions never depend on BM25 output. A route is a single closed
-// value; multi-collection prompts only happen through the two explicit
-// combined routes. Anything command-like, analysis-scene or serious is
-// excluded from community-style injection by construction.
-import type { KbRoute } from './knowledgeTypes.js';
+// Historical baseline for offline KB calibration and comparison fixtures only.
+import type { KbRoute, KbRuntimeInput } from '../server/bot/knowledgeTypes.js';
+import { retrieveKnowledgeForPrompt as retrieve } from '../server/bot/knowledgeBase.js';
+
+export function retrieveKnowledgeForPrompt(input: KbRuntimeInput) {
+  return retrieve(input, routeForText(input.scene, input.text));
+}
 
 const QUICK_PREFIX_RE = /^(?:[!！]|~|～|(?:查\s*@))/;
 const WUXIN_COMMAND_RE = /^\/w(?:uxin)?(?:\s|$)/i;

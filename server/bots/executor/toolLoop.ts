@@ -731,6 +731,17 @@ export async function runToolLoop(
     const hasDirectPayload = collectedDirectContent.length > 0 || collectedImages.length > 0;
     const directPayloadIsTerminal = hasDirectPayload && !continueAfterDirectPayload &&
       (!evidenceRequirement || evidenceRequirementSatisfied);
+    const offeredTools = directPayloadIsTerminal ? undefined : activeTools;
+    const exposedNames = new Set((offeredTools || []).map(tool => tool.function.name));
+    // Structured calls and markup must obey the very same per-request list,
+    // including image phase changes and final responses with no tools.
+    const executeExposedTool = (call: LlmToolCall, context: any) => {
+      if (exposedNames.has(call.function?.name)) return executeTracedToolCall(call, context);
+      return Promise.resolve({
+        toolCallId: call.id, ok: false, error: 'tool_not_exposed',
+        content: '本轮未开放这个工具，未执行。请按当前工具列表处理。',
+      });
+    };
 
     // A5 — previousToolFailed is batch/turn-level sticky: it means "at least
     // one tool failed since the last planner decision", not "the single most
@@ -767,7 +778,7 @@ export async function runToolLoop(
         // A direct payload is already the requested product. The next model
         // turn is only a cosmetic lead, so tools must be disabled or some
         // providers will issue the same query_bot call again.
-        tools: directPayloadIsTerminal ? undefined : activeTools,
+        tools: offeredTools,
         // Contract A: with tools present, auto is already the default, so
         // omit tool_choice on thinking calls; keep explicit auto on fast calls.
         tool_choice: directPayloadIsTerminal || thinkingOn ? undefined : 'auto',
@@ -851,12 +862,6 @@ export async function runToolLoop(
     if (!toolCalls.length && looksLikeToolCallMarkup(response.text || '')) {
       const parsed = parseToolCallMarkup(response.text || '');
       if (parsed.length) {
-        // Only tool names exposed in this round's schema may be routed from
-        // text markup. Unknown names are dropped: a model cannot summon a tool
-        // that was never offered in this loop.
-        const exposedNames = new Set(
-          (activeTools || []).map((tool: LlmTool) => tool?.function?.name).filter((name: unknown): name is string => Boolean(name)),
-        );
         const allowed = parsed.filter((call) => exposedNames.has(call.name));
         toolCalls = allowed.map((call, index) => ({
           id: `dsml_${Date.now()}_${index}_${Math.random().toString(36).slice(2, 7)}`,
@@ -960,7 +965,7 @@ export async function runToolLoop(
         for (const call of candidates) {
           prefetchedResults.set(
             call.id,
-            executeTracedToolCall(call, { db, userId, groupId, sendMessage, event, selfQq }),
+            executeExposedTool(call, { db, userId, groupId, sendMessage, event, selfQq }),
           );
         }
         traceEvent('TOOL', 'tool_batch_parallel', { status: 'running', count: candidates.length });
@@ -1005,7 +1010,7 @@ export async function runToolLoop(
       const prefetched = prefetchedResults.get(tc.id);
       const result = prefetched
         ? await prefetched
-        : await executeTracedToolCall(tc, { db, userId, groupId, sendMessage, event, selfQq });
+        : await executeExposedTool(tc, { db, userId, groupId, sendMessage, event, selfQq });
       collectDeliverOnlyImages(result);
       // Accounting is tied to the executor boundary, not to whether its
       // returned content is safe enough to expose to the LLM. Reaching this

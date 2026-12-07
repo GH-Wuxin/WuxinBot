@@ -32,6 +32,7 @@ import { recoverInterruptedCommandLogs } from './bot/commands.js';
 import { getGroupProfile, updateGroupProfile, clearGroupProfile } from './bot/groupProfile.js';
 import { getRelationshipProfile, updateRelationshipProfile, clearRelationshipProfile, isSubstantiveRelationshipProfile } from './bot/relationshipProfile.js';
 import { getMemoryProfileQueueStatus, maybeUpdateMemoryProfile } from './bot/memory.js';
+import { activeProfiles, memoryEvent, memoryOwner } from './bot/memoryScope.js';
 import { evaluateTrustScores } from './bot/trust.js';
 import { decayInactiveUsers } from './bot/experience.js';
 import { queryProfileLogs, getProfileLogStats } from './bot/profileLog.js';
@@ -652,7 +653,7 @@ app.get('/api/diagnostics', (_req, res) => {
     settings: publicDb(db).settings,
     groups: db.groups,
     users: db.users,
-    memories: db.memories,
+    memories: { count: (db.memories || []).length },
     usage: db.usage,
     storeWrites: getStoreWriteStats(),
     storeLocks: getStoreLockStats(),
@@ -859,16 +860,33 @@ app.post('/api/memories/:userId', (req, res) => {
   if (!userId) return;
   const importanceLevel = rangedInteger(req.body?.importanceLevel, 2, 1, 5, '重要程度', res);
   if (importanceLevel === null) return;
+  let missing = false;
   updateDb((db) => {
-    if (!db.memories) db.memories = [];
-    const existingIndex = db.memories.findIndex((memory) => String(memory.userId) === userId);
+    db.memories ||= [];
     const incoming = req.body || {};
-    const entry = {
+    const selected = String(incoming.profileId || 'legacy');
+    let owner = memoryOwner(db, userId);
+    if (!owner && selected === 'legacy') {
+      db.memories.push({ userId, id:crypto.randomUUID(), profiles:[], createdAt:nowIso() });
+      owner = memoryOwner(db, userId);
+    }
+    const target = selected === 'legacy' ? owner : owner?.profiles?.find(p => p.id === selected);
+    if (!target) { missing = true; return; }
+    const enabled = incoming.enabled !== false;
+    for (const profile of owner.profiles || []) {
+      if (owner.enabled !== enabled || profile.id === selected) profile.revision++;
+      if (!enabled) { profile.pendingIds = []; profile.pendingCount = 0; }
+      profile.importanceLevel = importanceLevel;
+    }
+    Object.assign(owner, {
       userId,
       nickname: limitedText(incoming.nickname || userId, 100),
       enabled: incoming.enabled !== false,
       importanceLevel,
       importanceLabel: limitedText(incoming.importanceLabel, 100),
+      updatedAt:nowIso(),
+    });
+    Object.assign(target, {
       summary: limitedText(incoming.summary, 2000),
       traits: limitedText(incoming.traits, 1000),
       speechStyle: limitedText(incoming.speechStyle, 1000),
@@ -876,10 +894,9 @@ app.post('/api/memories/:userId', (req, res) => {
       preferences: limitedText(incoming.preferences, 1000),
       manualNotes: limitedText(incoming.manualNotes, 2000),
       updatedAt: nowIso()
-    };
-    if (existingIndex >= 0) db.memories[existingIndex] = { ...db.memories[existingIndex], ...entry };
-    else db.memories.push({ ...entry, id: crypto.randomUUID(), messageCount: 0, pendingCount: 0, groupsSeen: [], samples: [], createdAt: nowIso() });
+    });
   });
+  if (missing) return res.status(404).json({ok:false, error:'所选记忆已不存在，请刷新'});
   res.json(ok(compactDbResponse()));
 });
 
@@ -888,16 +905,13 @@ app.post('/api/memories/:userId/recalculate', async (req, res) => {
   const db = readDb();
   const memory = (db.memories || []).find((entry) => String(entry.userId) === userId);
   if (!memory) return res.status(404).json({ ok: false, error: '没有找到这个用户的长期记忆' });
-  const storedUsableSamples = (memory.samples || []).filter((sample) => sample?.usedForProfile && sample?.content).length;
-  const historicalMessages = (db.messages || []).filter((message) => message.role === 'user' && String(message.userId) === userId).length;
-  if (storedUsableSamples < 3 && historicalMessages < 3) {
-    return res.status(400).json({ ok: false, error: `可用画像样本不足：样本 ${storedUsableSamples} 条，历史消息 ${historicalMessages} 条` });
-  }
+  const profiles = activeProfiles(db, userId);
+  const selected = req.body?.profileId;
+  const profile = selected ? profiles.find(p => p.id === selected) : profiles.length === 1 ? profiles[0] : null;
+  if (!profile) return res.status(400).json({ok:false,error:'请选择当前机器人在已启用群里的画像。旧版跨群记录仅供本地查看。'});
+  if (!profile.pendingIds.length && !profile.samples.length) return res.status(400).json({ok:false,error:'当前群还没有可用的记忆依据'});
   try {
-    const outcome = await maybeUpdateMemoryProfile({
-      type: 'private', groupId: '', userId, nickname: memory.nickname || userId,
-      messageId: `memory-manual-recalc:${userId}:${Date.now()}`
-    }, {
+    const outcome = await maybeUpdateMemoryProfile(memoryEvent(profile), {
       force: true,
       bypassCircuit: true,
       kind: 'memory-manual-recalc',
@@ -905,24 +919,14 @@ app.post('/api/memories/:userId/recalculate', async (req, res) => {
     if (!outcome.ok) return res.status(400).json({ ok: false, error: outcome.reason || outcome.error || '画像更新失败', ...compactDbResponse() });
     res.json(ok({ ...compactDbResponse(), outcome, runId: outcome.runId, usage: outcome.usage || {} }));
   } catch (error) {
-    updateDb((draft) => {
-      const target = (draft.memories || []).find((entry) => String(entry.userId) === userId);
-      if (target) {
-        target.lastProfileAttemptAt = nowIso();
-        target.lastProfileStatus = 'error';
-        target.lastProfileError = error.message || String(error);
-        target.updatedAt = nowIso();
-      }
-      if (!draft.usage) draft.usage = { totalTokens: 0, promptTokens: 0, completionTokens: 0, requests: 0, replies: 0, errors: 0 };
-      draft.usage.errors = Number(draft.usage.errors || 0) + 1;
-    });
-    res.status(400).json({ ok: false, error: error.message || String(error), ...compactDbResponse() });
+    res.status(400).json({ ok:false, error:'画像更新失败，请检查模型连接', ...compactDbResponse() });
   }
 });
 
 app.delete('/api/memories/:userId', (req, res) => {
   updateDb((db) => {
     db.memories = (db.memories || []).filter((memory) => String(memory.userId) !== String(req.params.userId));
+    if (db.profileV3) delete db.profileV3[String(req.params.userId)];
   });
   res.json(ok(compactDbResponse()));
 });
@@ -1193,7 +1197,11 @@ app.get('/api/memories/:userId', (req, res) => {
   const userId = String(req.params.userId || '').trim();
   const memory = (readDb().memories || []).find((entry) => String(entry.userId) === userId);
   if (!memory) return res.status(404).json({ ok: false, error: '没有找到这个用户的长期记忆' });
-  res.json(ok({ memory: publicMemory(memory, true) }));
+  const profileId = String(req.query.profileId || '');
+  if (profileId && profileId !== 'legacy' && !memory.profiles?.some(p => p.id === profileId)) {
+    return res.status(404).json({ok:false,error:'所选记忆已不存在'});
+  }
+  res.json(ok({ memory: publicMemory(memory, true, profileId) }));
 });
 
 // Profile log routes
@@ -1290,7 +1298,7 @@ app.post('/api/recalc', (_req, res) => {
     try {
       const db = readDb();
       if (signal.aborted) return;
-      const mems = (db.memories || []).filter((m) => m.enabled && (m.samples || []).filter((s) => s.usedForProfile).length >= 3);
+      const mems = activeProfiles(db).filter(m => m.pendingIds.length || m.samples.length);
       const gps = (db.groups || []).filter((g) => g.enabled);
       const rels = (db.relationshipProfiles || []).filter((r) => r.enabled !== false);
       const total = mems.length + gps.length + rels.length;
@@ -1303,10 +1311,8 @@ app.post('/api/recalc', (_req, res) => {
       for (const mem of mems) {
         if (signal.aborted || getRecalcProgress().stopped) break;
         try {
-          await maybeUpdateMemoryProfile({
-            type: 'private', groupId: '', userId: String(mem.userId), nickname: mem.nickname || String(mem.userId),
-            messageId: `memory-recalc:${mem.userId}:${Date.now()}`
-          }, { force: true, kind: 'memory-recalc' });
+          const outcome = await maybeUpdateMemoryProfile(memoryEvent(mem), {force:true,kind:'memory-recalc'});
+          if (!outcome.ok) memoryFailed++;
         } catch (error) {
           memoryFailed += 1;
           console.error('[recalc] memory profile failed:', mem.userId, String(error?.message || error).slice(0, 200));

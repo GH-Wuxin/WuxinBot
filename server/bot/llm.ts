@@ -26,6 +26,7 @@ import {
   extractProviderResponseTrace,
   traceEvent,
   traceModelStream,
+  withRequestTrace,
 } from '../requestTrace.js';
 import {
   activateModelProfile,
@@ -299,7 +300,7 @@ function isProbablyLocalUrl(url) {
  * OpenAI cannot reliably fetch them server-side, so auto transport downloads
  * these hosts locally and sends inline data instead.
  */
-function isQqImageHost(url) {
+export function isQqImageHost(url) {
   try {
     const host = new URL(url).hostname.toLowerCase();
     return host === 'qq.com' || host.endsWith('.qq.com')
@@ -394,6 +395,7 @@ export async function attachVisionImages(db, messages, images = [], options = {}
   for (const image of images.slice(0, maxImages)) {
     options.signal?.throwIfAborted();
     try {
+      options.beforeDispatch?.();
       const visionRemainingMs = deadline - Date.now();
       if (visionRemainingMs <= 0) { errors.push('图片准备阶段超时'); break; }
       const url = await withTimeout(resolveVisionImageUrl(db, image, { ...options, visionRemainingMs }), visionRemainingMs, '图片准备');
@@ -464,6 +466,16 @@ export function shouldSetTemperature(provider: string, baseURL: unknown): boolea
   return !(provider === 'openai-compatible' && isOfficialOpenAIEndpoint(baseURL));
 }
 
+// Keep usage accounting without copying private observations into the
+// originating chat trace or the prompt history.
+export async function completePrivateChat(db, options) {
+  return withRequestTrace('', () => completeChat(db, {
+    ...options, privateMemory: true, requestMaxRetries: 0, retryOnEmpty: false,
+  }));
+}
+
+export { completePrivateChat as completePrivateProfileChat };
+
 export async function completeChat(db, options = {}) {
   const signal = llmRequestSignal(db, options.signal);
   signal.throwIfAborted();
@@ -483,6 +495,11 @@ export async function completeChat(db, options = {}) {
     };
   }
   const promptModule = resolvePromptModule({ ...options, promptModule: options.promptStudioModuleId });
+  // Replacing a pending preference cancels its review. Keep usage accounting,
+  // but don't mark the provider unhealthy for a deliberate cancellation.
+  const cancelledReview = () => promptModule.id === 'moderation' && signal.aborted && !(signal.reason instanceof LlmDisabledError);
+  const privateError = () => cancelledReview() ? '已取消旧审核'
+    : promptModule.id === 'moderation' ? '称呼或风格审核调用失败' : '后台记忆模型调用失败';
   const drawEnabled = (options.tools || []).some(tool => tool?.function?.name === 'Draw');
   if (Number(options.completionBudget) > 0 && llmProvider(db) === 'codex-app-server') {
     throw new Error('当前 Codex 通道不支持本活动要求的单次输出上限，请使用已配置的 API 模型进行自主阅读');
@@ -500,7 +517,7 @@ export async function completeChat(db, options = {}) {
       markTurnFallback(fallbackKey);
       return { ...fallback, fallbackFrom: 'codex-app-server', fallbackReason: message.slice(0, 300) };
     };
-    if (db.settings.codexFallbackEnabled !== false && !options.codexFallbackAttempt && hasTurnFallback(fallbackKey)) {
+    if (!options.privateMemory && db.settings.codexFallbackEnabled !== false && !options.codexFallbackAttempt && hasTurnFallback(fallbackKey)) {
       traceEvent('MODEL', 'provider_fallback_reused', { provider: 'codex-app-server', reason: 'earlier failure in same turn' });
       return runFallback('本轮沿用已成功的备用供应商');
     }
@@ -532,7 +549,8 @@ export async function completeChat(db, options = {}) {
       );
       signal.throwIfAborted();
       if (reservation.remainingMs() <= 0) throw new Error('LLM_TURN_BUDGET_EXHAUSTED: 图片准备耗尽调用时限');
-      const promptCallId = beginPromptCall({
+      options.beforeDispatch?.();
+      const promptCallId = options.privateMemory ? '' : beginPromptCall({
         id: invocationId,
         options,
         module: promptModule,
@@ -575,11 +593,11 @@ export async function completeChat(db, options = {}) {
     } catch (error) {
       const usage = error?.usage;
       if (signal.reason instanceof LlmDisabledError) error = signal.reason;
-      const message = String(error?.message || error?.code || error);
-      finishPromptCall(invocationId, { status: 'error', error: message, provider: 'codex-app-server', model, durationMs: Date.now() - started });
+      const message = options.privateMemory ? privateError() : String(error?.message || error?.code || error);
+      if (!options.privateMemory) finishPromptCall(invocationId, { status: 'error', error: message, provider: 'codex-app-server', model, durationMs: Date.now() - started });
       recordLlmInvocation({ invocationId, provider: 'codex-app-server', model,
-        purpose: options.tracePurpose || options.label || 'assistant', startedAt: started, error, usage });
-      if (!(error instanceof LlmDisabledError)) recordLlmError(message);
+        purpose: options.tracePurpose || options.label || 'assistant', startedAt: started, error: message, usage });
+      if (!(error instanceof LlmDisabledError) && !cancelledReview()) recordLlmError(message);
       traceEvent('MODEL', 'model_call_failed', {
         status: 'error',
         durationMs: Date.now() - started,
@@ -592,7 +610,7 @@ export async function completeChat(db, options = {}) {
         error: message,
       });
       if (signal.aborted) throw signal.reason;
-      if (db.settings.codexFallbackEnabled === false || options.codexFallbackAttempt) throw error;
+      if (options.privateMemory || db.settings.codexFallbackEnabled === false || options.codexFallbackAttempt) throw error;
       if (message.includes('LLM_TURN_BUDGET_EXHAUSTED')) throw error;
       reservation.release();
       try {
@@ -667,7 +685,7 @@ export async function completeChat(db, options = {}) {
     const requestMaxRetries = Math.max(0, Number(options.requestMaxRetries ?? 2));
     const outerTimeoutMs = Math.max(1, Math.min(requestTimeoutMs + 1000, reservation.remainingMs()));
     const label = options.label || `${llmProviderName(provider)} 调用`;
-    const promptCallId = beginPromptCall({
+    const promptCallId = options.privateMemory ? '' : beginPromptCall({
       id: invocationId,
       options,
       module: promptModule,
@@ -721,6 +739,7 @@ export async function completeChat(db, options = {}) {
     const timer = setTimeout(() => controller.abort(), outerTimeoutMs);
     try {
       signal.throwIfAborted();
+      options.beforeDispatch?.();
       let response: any;
       if (useResponses) {
         const responsesParams = buildOpenAIResponsesParams(nextParams, messages, options);
@@ -835,7 +854,7 @@ export async function completeChat(db, options = {}) {
       };
     } catch (error) {
       if (signal.reason instanceof LlmDisabledError) error = signal.reason;
-      recordSavingApiFailure(db, error);
+      if (!cancelledReview()) recordSavingApiFailure(db, error);
       finishPromptCall(promptCallId, { status: 'error', error: error?.message || String(error), provider, model: nextParams.model, durationMs: Date.now() - invocationStarted });
       traceEvent('MODEL', 'model_call_failed', {
         status: 'error',
@@ -849,7 +868,7 @@ export async function completeChat(db, options = {}) {
         error: error?.message || String(error),
       });
       recordLlmInvocation({ invocationId, provider, model: nextParams.model,
-        purpose: options.tracePurpose || label, startedAt: invocationStarted, apiHost, error,
+        purpose: options.tracePurpose || label, startedAt: invocationStarted, apiHost, error: options.privateMemory ? privateError() : error,
         fallbackFrom: options.fallbackFrom });
       // The abort fires at the same instant the outer timer rejects, so the
       // SDK usually settles first with APIUserAbortError. Normalize it back to
@@ -917,7 +936,8 @@ export async function completeChat(db, options = {}) {
     };
   } catch (error) {
     if (error instanceof LlmDisabledError) throw error;
-    recordLlmError(String(error?.message || error?.code || ''));
+    if (cancelledReview()) throw signal.reason;
+    recordLlmError(options.privateMemory ? privateError() : String(error?.message || error?.code || ''));
     const message = String(error?.message || error?.code || '');
     if (/Connection error/i.test(message) || error?.name === 'APIConnectionError') {
       const cause = error?.cause?.code || error?.cause?.message || '';

@@ -4,7 +4,7 @@
 // total XP >= N*100. XP is global per QQ number. Levels unlock features and
 // affect reply behavior.
 import { readDb, updateDb, nowIso } from '../store.js';
-import { extractSignals } from './signals.js';
+import { textWithoutControlPlaceholders } from './cleaning.js';
 
 export function levelToPp(level) {
   return Math.max(0, Math.floor(Number(level) || 0)) * 100;
@@ -107,8 +107,9 @@ export function processXpGain(event, db) {
   if (!userId || userId === String(db.settings.selfQq)) return { gained: 0 };
   if (userId === String(db.settings.ownerQq)) return { gained: 0 }; // Owner doesn't need XP
 
-  const signals = extractSignals(event, db);
-  if (!signals.isRealText) return { gained: 0 };
+  const text = textWithoutControlPlaceholders(event.text);
+  if (!text || text.startsWith('/')) return { gained: 0 };
+  const mentionCount = event.atTargets?.length || 0;
 
   const today = new Date().toISOString().slice(0, 10);
   let gained = 0;
@@ -119,12 +120,13 @@ export function processXpGain(event, db) {
     if (!draft.experience) draft.experience = {};
     if (!draft.groupExperience) draft.groupExperience = {};
 
-    const key = userId;
-    let exp = draft.experience[key];
-    if (!exp) {
-      exp = { xp: 0, level: 0, dailyXp: 0, dailyDate: '', activeDays: 0, streakDays: 0, lastMsgDate: '', lastLevelUpAt: '', lastDecayCheck: '' };
-      draft.experience[key] = exp;
-    }
+    // The store copies newly assigned objects. Mutate the attached records
+    // so the first message counts both globally and in each new group.
+    draft.experience[userId] ??= { xp: 0, level: 0, dailyXp: 0, dailyDate: '', activeDays: 0, streakDays: 0, lastMsgDate: '', lastLevelUpAt: '', lastDecayCheck: '' };
+    const exp = draft.experience[userId];
+    const groupKey = `${event.groupId}:${userId}`;
+    draft.groupExperience[groupKey] ??= { groupId: String(event.groupId), userId, msgCount: 0, xpInGroup: 0, lastActiveAt: '' };
+    const groupExp = draft.groupExperience[groupKey];
 
     // Daily reset
     if (exp.dailyDate !== today) {
@@ -145,19 +147,10 @@ export function processXpGain(event, db) {
       }
     }
 
-    if (exp.dailyXp >= DAILY_XP_CAP) {
-      // Still update group experience and lastMsgDate
-      exp.lastMsgDate = today;
-      const gKey = `${event.groupId}:${userId}`;
-      let gExp = draft.groupExperience[gKey];
-      if (!gExp) {
-        gExp = { groupId: String(event.groupId), userId, msgCount: 0, xpInGroup: 0, lastActiveAt: '' };
-        draft.groupExperience[gKey] = gExp;
-      }
-      gExp.msgCount += 1;
-      gExp.lastActiveAt = nowIso();
-      return; // Daily cap reached
-    }
+    exp.lastMsgDate = today;
+    groupExp.msgCount += 1;
+    groupExp.lastActiveAt = nowIso();
+    if (exp.dailyXp >= DAILY_XP_CAP) return;
 
     const multiplier = getStreakMultiplier(exp.streakDays);
 
@@ -171,10 +164,10 @@ export function processXpGain(event, db) {
     }
 
     // Mention XP
-    if (signals.mentionsCount > 0 && !signals.hasPromptInjection) {
+    if (mentionCount > 0) {
       const room = Math.min(MENTION_DAILY_CAP, DAILY_XP_CAP) - exp.dailyXp;
       if (room > 0) {
-        const mentionGain = Math.min(MENTION_XP * signals.mentionsCount, room);
+        const mentionGain = Math.min(MENTION_XP * mentionCount, room);
         const actual = Math.round(mentionGain * multiplier * 10) / 10;
         gained += actual;
         exp.dailyXp += actual;
@@ -193,18 +186,7 @@ export function processXpGain(event, db) {
       }
     }
 
-    exp.lastMsgDate = today;
-
-    // Group experience
-    const gKey = `${event.groupId}:${userId}`;
-    let gExp = draft.groupExperience[gKey];
-    if (!gExp) {
-      gExp = { groupId: String(event.groupId), userId, msgCount: 0, xpInGroup: 0, lastActiveAt: '' };
-      draft.groupExperience[gKey] = gExp;
-    }
-    gExp.msgCount += 1;
-    gExp.xpInGroup += gained;
-    gExp.lastActiveAt = nowIso();
+    groupExp.xpInGroup += gained;
 
     // Level evaluation: level N requires N*100 total XP (unbounded).
     oldLevel = exp.level;

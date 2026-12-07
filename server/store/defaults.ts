@@ -226,7 +226,8 @@ export function normalizeDb(db) {
   delete settings.pplusReferences;
   delete settings.commandPermissions?.osuAnalyze;
   delete settings.commandPermissions?.osuClearHistory;
-  delete settings.personaModulePrompts?.osu_analyzer;
+  // Retiring a module removes its entry points. Keep any operator-authored
+  // prompt in settings without exposing it to active modules.
   for (const key of ['enableWebSearch', 'webSearchMode', 'searchProvider', 'searchBaseUrl', 'searchMaxResults', 'searchTimeoutMs']) delete settings[key];
   if (settings.commandPermissions?.search) {
     settings.commandPermissions.sysfacts ??= settings.commandPermissions.search;

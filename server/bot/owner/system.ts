@@ -11,6 +11,7 @@ import {
   setBotPaused,
 } from '../../health.js';
 import { maybeUpdateMemoryProfile } from '../memory.js';
+import { activeProfiles, memoryEvent } from '../memoryScope.js';
 import { updateGroupProfile } from '../groupProfile.js';
 import { updateRelationshipProfile } from '../relationshipProfile.js';
 import { completeChat } from '../llm.js';
@@ -55,7 +56,11 @@ export async function ownerPauseHandler(ctx: OwnerHandlerContext): Promise<Owner
 }
 
 export async function ownerPromptHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
-  const promptText = ctx.parts.slice(3).join(' ').trim();
+  // The command parser splits on whitespace. Read the body from the message
+  // so editing a prompt in QQ preserves paragraphs, indentation and examples.
+  let promptText = ctx.event.text;
+  for (const token of ctx.parts.slice(0, 3)) promptText = promptText.trimStart().slice(token.length);
+  promptText = promptText.slice(promptText.startsWith('\r\n') ? 2 : 1);
   if (ctx.subCommand === 'show') {
     const db = readDb();
     const prompt = db.settings.personalityPrompt || '';
@@ -100,7 +105,7 @@ export async function ownerPromptHandler(ctx: OwnerHandlerContext): Promise<Owne
     return { replied: Boolean(ctx.sendMessage), reason: reply };
   }
 
-  if ((ctx.subCommand === 'add' || ctx.subCommand === 'set') && !promptText) {
+  if ((ctx.subCommand === 'add' || ctx.subCommand === 'set') && !promptText.trim()) {
     const reply = '用法：/wuxin prompt add 内容，或 /wuxin prompt set 内容';
     if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
     return { replied: Boolean(ctx.sendMessage), reason: reply };
@@ -108,9 +113,9 @@ export async function ownerPromptHandler(ctx: OwnerHandlerContext): Promise<Owne
 
   if (ctx.subCommand === 'add' || ctx.subCommand === 'set') {
     updateDb((draft) => {
-      draft.settings.personalityPrompt = ctx.subCommand === 'set'
+      draft.settings.personalityPrompt = ctx.subCommand === 'set' || !draft.settings.personalityPrompt
         ? promptText
-        : `${draft.settings.personalityPrompt || ''}\n\n${promptText}`.trim();
+        : `${draft.settings.personalityPrompt}\n\n${promptText}`;
       draft.adminActions.push({
         id: crypto.randomUUID(),
         operatorUserId: ctx.event.userId,
@@ -134,7 +139,7 @@ export async function ownerRefreshHandler(ctx: OwnerHandlerContext): Promise<Own
   const state = getRecalcProgress();
   if (state.running) { const reply = `正在重算中：${state.done}/${state.total}（${state.label}）`; if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply); return { replied: Boolean(ctx.sendMessage), reason: reply }; }
   const db = readDb();
-  const mems = (db.memories || []).filter((m) => m.enabled && (m.samples || []).filter((s) => s.usedForProfile).length >= 3);
+  const mems = activeProfiles(db).filter(m => m.pendingIds.length || m.samples.length);
   const gps = (db.groups || []).filter((g) => g.enabled);
   const rels = (db.relationshipProfiles || []).filter((r) => r.enabled !== false);
   const total = mems.length + gps.length + rels.length;
@@ -151,13 +156,9 @@ export async function ownerRefreshHandler(ctx: OwnerHandlerContext): Promise<Own
     for (const mem of mems) {
       if (getRecalcProgress().stopped) break;
       try {
-        const outcome = await maybeUpdateMemoryProfile({
-          ...ctx.event,
-          userId: String(mem.userId),
-          nickname: mem.nickname || String(mem.userId),
-          messageId: `${ctx.event.messageId || 'memory-recalc'}:${mem.userId}`,
-        }, { force: true, kind: 'memory-recalc' });
+        const outcome = await maybeUpdateMemoryProfile(memoryEvent(mem), { force:true, kind:'memory-recalc' });
         if (outcome.ok) pCount++;
+        else pFailed++;
       } catch (error) {
         pFailed++;
         console.error('[recalc] memory profile failed:', mem.userId, String(error?.message || error).slice(0, 200));
@@ -202,7 +203,7 @@ export async function ownerRefreshHandler(ctx: OwnerHandlerContext): Promise<Own
   }
   if (failure) console.error('[recalc] QQ端重算失败:', failure);
   });
-  const reply = `已开始全局重算：个人画像 ${mems.length} 人、群画像 ${gps.length} 群、关系画像 ${rels.length} 对。用 /w recalc 查看进度。`;
+  const reply = `已开始全局重算：个人画像 ${mems.length} 份、群画像 ${gps.length} 群、关系画像 ${rels.length} 对。用 /w recalc 查看进度。`;
   if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
   return { replied: Boolean(ctx.sendMessage), reason: reply };
 }

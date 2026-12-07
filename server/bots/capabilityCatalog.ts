@@ -10,14 +10,15 @@
 // Nothing here may import registry.ts / executor.ts / guard.ts. Those modules
 // derive from this catalog so there is only one place to add a capability.
 
+import { recommendFilterSchema } from '../osu/recommendFilters.js';
+import { scoreCardSources } from './scoreCardArgs.js';
+
 export const INTERNAL_BOT_IDS = ['yumu', 'kanon', 'hydrant', 'lazybot'] as const;
 export type InternalBotId = (typeof INTERNAL_BOT_IDS)[number];
 
 /**
  * The only bot selector values whose recent execution path is truly distinct:
- * yumu → !r bridge, kanon → !re bridge. hydrant/lazybot have no supported
- * recent selection; bot.ts must degrade those named requests explicitly
- * instead of silently mapping them to yumu.
+ * yumu → !r bridge, kanon → !re bridge.
  */
 export const RECENT_BOT_SELECTOR_IDS = ['yumu', 'kanon'] as const;
 
@@ -75,8 +76,8 @@ export const CAPABILITY_CATALOG: readonly CapabilityDescriptor[] = [
   },
   {
     name: 'recent',
-    description: '最近一次 osu! 成绩（已从工具面移除，仅保留给指令路径）',
-    callable: false,
+    description: '实时查最近一次 osu! 游玩，包含未通过的成绩。可选雨沐或 Kanon，默认雨沐。按返回的实际来源说明结果。',
+    callable: true,
     sideEffects: 'readonly',
     rollout: 'all',
     family: 'player',
@@ -116,7 +117,7 @@ export const CAPABILITY_CATALOG: readonly CapabilityDescriptor[] = [
   },
   {
     name: 'recommend',
-    description: '谱面推荐（协同过滤：与你同分段的玩家在打的图；玩家要求推图/推荐谱面/打什么图/有没有适合我的图时调用，数据来自 osu! API v2）',
+    description: '从同分段玩家的真实成绩推荐谱面。直接把对话里的限制传入 filters，区分硬性要求和偏好。无匹配时说明原因，未经同意不要去掉限制重试。',
     callable: true,
     sideEffects: 'readonly',
     rollout: 'all',
@@ -178,7 +179,7 @@ export const CAPABILITY_CATALOG: readonly CapabilityDescriptor[] = [
   },
   {
     name: 'score_image',
-    description: '把成绩画成卡片发给用户（第二层，只在取数完成后可用）。source=bp 画单张 BP；bp_range 画区间长图；recent_play 画最近一次游玩；recent_pass 画最近一次通过；beatmap_score 画某张谱面的成绩。什么时候用：用户想看图，或一张成绩卡比文字更有说服力。什么时候别用：这轮没查过对应数据、只是聊数据、用户没要图。返回一张图 + 一句摘要，图会直接进回复。',
+    description: '把本轮查过的成绩画成卡片，图片会直接发送。用户只想聊数据时不用。必须填 source，只传对应参数。bp 要填 bp_rank，第一名也要填 1。bp_range 要填 bp_start 和 bp_end。recent_play 是最近游玩，recent_pass 是最近通过。beatmap_score 要填 beatmap_id，可用 mods 指定组合。目标不清楚时先问，不要猜成 BP1。',
     callable: true,
     sideEffects: 'readonly',
     rollout: 'all',
@@ -321,7 +322,8 @@ export const BEATMAP_ID_PARAM = 'beatmap_id' as const;
 export interface CapabilityParamSpec {
   name: string;
   /** JSON-schema type for the LLM tool schema. */
-  schemaType: 'string' | 'integer' | 'number' | 'boolean';
+  schemaType: 'string' | 'integer' | 'number' | 'boolean' | 'object';
+  properties?: Record<string, unknown>;
   /** Description emitted in the LLM tool schema. */
   schemaDescription: string;
   /** Whether this parameter appears in the LLM tool schema. */
@@ -348,6 +350,14 @@ export interface CapabilityParamSpec {
 
 export const QUERY_OSU_PARAMS: readonly CapabilityParamSpec[] = [
   {
+    name: 'filters',
+    schemaType: 'object',
+    schemaDescription: recommendFilterSchema.description,
+    properties: recommendFilterSchema.properties,
+    exposed: true,
+    allowedFor: ['recommend'],
+  },
+  {
     name: 'username',
     schemaType: 'string',
     schemaDescription: 'osu! 用户名。不填则用提问玩家的绑定账号。',
@@ -361,7 +371,7 @@ export const QUERY_OSU_PARAMS: readonly CapabilityParamSpec[] = [
   {
     name: 'bot',
     schemaType: 'string',
-    schemaDescription: '用户点名要用的 bot 时填对应 id。仅 capability=recent 使用：yumu → !r，kanon → !re；其他 bot 点名会由系统明确提示并降级为内部查询。其他查询类型请勿填写。',
+    schemaDescription: '仅 recent 可选。雨沐填 yumu，Kanon 填 kanon。其他机器人未接入此查询。',
     exposed: true,
     schemaEnum: RECENT_BOT_SELECTOR_IDS,
     allowedFor: ['recent'] as readonly CapabilityName[],
@@ -369,7 +379,7 @@ export const QUERY_OSU_PARAMS: readonly CapabilityParamSpec[] = [
   {
     name: 'bp_rank',
     schemaType: 'integer',
-    schemaDescription: 'BP 单张名次。仅 capability=bp 使用。',
+    schemaDescription: '单张 BP 名次，查单张成绩或画单张 BP 卡时填写。',
     exposed: true,
     minimum: 1,
     maximum: 100,
@@ -396,7 +406,7 @@ export const QUERY_OSU_PARAMS: readonly CapabilityParamSpec[] = [
   {
     name: 'beatmap_id',
     schemaType: 'integer',
-    schemaDescription: '谱面 ID（beatmap_lookup / pp_calc / leaderboard 必填）。',
+    schemaDescription: '谱面 BID。查谱面、算 PP、查榜和画指定谱面的成绩卡时必填。',
     exposed: true,
     minimum: 1,
     allowedFor: [...BEATMAP_CAPABILITY_NAMES, 'score_image'] as readonly CapabilityName[],
@@ -406,7 +416,7 @@ export const QUERY_OSU_PARAMS: readonly CapabilityParamSpec[] = [
   {
     name: 'mods',
     schemaType: 'string',
-    schemaDescription: 'mod 组合，成对双字母，如 HDHR / HDDT（仅 beatmap_lookup / pp_calc / leaderboard 使用）。',
+    schemaDescription: 'Mod 组合，成对填写，如 HDHR 或 HDDT。可用于谱面查询、PP 计算、榜单和指定谱面的成绩卡。',
     exposed: true,
     maxLength: 16,
     pattern: '^([A-Za-z]{2})*$',
@@ -443,10 +453,10 @@ export const QUERY_OSU_PARAMS: readonly CapabilityParamSpec[] = [
     schemaType: 'string',
     schemaDescription: '要画哪一种成绩：bp（单张 BP）、bp_range（BP 区间）、recent_play（最近游玩）、recent_pass（最近通过）、beatmap_score（某谱面成绩）。仅 score_image 使用。',
     exposed: true,
-    schemaEnum: ['bp', 'bp_range', 'recent_play', 'recent_pass', 'beatmap_score'],
+    schemaEnum: scoreCardSources,
     allowedFor: ['score_image'] as readonly CapabilityName[],
     requiredFor: ['score_image'] as readonly CapabilityName[],
-    missingMessage: 'score_image 需要 source',
+    missingMessage: '需要 source',
   },
   {
     name: 'left',
@@ -516,6 +526,10 @@ export function queryOsuParamNames(): QueryOsuParamName[] {
  */
 export function queryOsuParamJsonSchema(param: CapabilityParamSpec): Record<string, unknown> {
   const schema: Record<string, unknown> = { type: param.schemaType };
+  if (param.schemaType === 'object') {
+    schema.properties = param.properties;
+    schema.additionalProperties = false;
+  }
   if (param.schemaDescription) schema.description = param.schemaDescription;
   if (param.schemaEnum) schema.enum = [...param.schemaEnum];
   if (param.minimum !== undefined) schema.minimum = param.minimum;

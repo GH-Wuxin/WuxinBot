@@ -169,13 +169,21 @@ console.log('\n=== A1: exposed surface / match command-only ===');
 {
   const tools = buildBotToolSchemas(INTERNAL_REGISTRY);
   check(
-    JSON.stringify(tools.map((tool) => tool.function.name)) === JSON.stringify(['query_osu', 'get_player_skill']),
+    JSON.stringify(tools.map((tool) => tool.function.name)) === JSON.stringify(['query_osu']),
     'surface-tool-names',
     JSON.stringify(tools.map((tool) => tool.function.name)),
   );
   const queryOsu = tools.find((tool) => tool.function.name === 'query_osu');
   const enumValues = queryOsu?.function.parameters.properties.capability.enum || [];
-  const expectedCallable = ['bp', 'bp_type', 'recent', 'info', 'profile', 'ppplus', 'skill', 'recommend', 'beatmap_lookup', 'pp_calc', 'leaderboard'];
+  // Check the actual text/image split against the catalog. A new capability
+  // should not require copying the whole tool list into this test.
+  const expectedCallable = CAPABILITY_CATALOG.filter(c => c.callable && c.phase !== 'image').map(c => c.name);
+  for (const name of ['bp', 'bp_range', 'recent', 'profile', 'player_skill', 'compare_skill', 'recommend']) {
+    check(enumValues.includes(name), 'surface-has-' + name, JSON.stringify(enumValues));
+  }
+  for (const name of ['info', 'skill', 'score_image', 'skill_compare_image']) {
+    check(!enumValues.includes(name), 'surface-excludes-' + name, JSON.stringify(enumValues));
+  }
   check(JSON.stringify(enumValues) === JSON.stringify(expectedCallable), 'surface-query-osu-enum', JSON.stringify(enumValues));
   check(!enumValues.includes('match'), 'surface-match-absent-from-enum', 'match leaked into LLM enum');
   check(
@@ -205,6 +213,26 @@ console.log('\n=== A1: exposed surface / match command-only ===');
 }
 
 // ── A3: parameter applicability matrix ───────────────────────────────────
+
+// Start with a valid request for each capability. Otherwise a missing
+// required sibling can make a test pass for the wrong reason.
+function exampleParams(capability, field) {
+  const params = { capability: capability.name };
+  if (capability.family === 'beatmap') params.beatmap_id = 5518740;
+  if (capability.name === 'score_image') {
+    if (field === 'beatmap_id' || field === 'mods') {
+      Object.assign(params, { source: 'beatmap_score', beatmap_id: 5518740 });
+    } else if (field === 'bp_start' || field === 'bp_end') {
+      Object.assign(params, { source: 'bp_range', bp_start: 1, bp_end: 10 });
+    } else {
+      Object.assign(params, { source: 'bp', bp_rank: 1 });
+    }
+  }
+  if (['compare_skill', 'skill_compare_image'].includes(capability.name)) {
+    Object.assign(params, { left: 'Alpha', right: 'Beta' });
+  }
+  return params;
+}
 
 console.log('\n=== A3: query_osu parameter applicability ===');
 {
@@ -240,6 +268,27 @@ console.log('\n=== A3: query_osu parameter applicability ===');
     ['pp_calc+mods-odd-length', { capability: 'pp_calc', beatmap_id: 5518740, mods: 'HDD' }],
     ['pp_calc+mods-single-letter', { capability: 'pp_calc', beatmap_id: 5518740, mods: 'H' }],
     ['pp_calc+mods-space', { capability: 'pp_calc', beatmap_id: 5518740, mods: 'HD DT' }],
+    ['bp+range-belongs-to-list', { capability: 'bp', bp_start: 1, bp_end: 100 }],
+    ['bp_range+compact', { capability: 'bp_range', bp_start: 1, bp_end: 100, compact: true }],
+    ...['compare_skill', 'skill_compare_image'].flatMap(capability => [
+      [capability + '-no-left', { capability, right: 'Beta' }],
+      [capability + '-no-right', { capability, left: 'Alpha' }],
+      [capability + '-blank', { capability, left: ' ', right: 'Beta' }],
+      [capability + '-non-string', { capability, left: 'Alpha', right: {} }],
+      [capability + '-control', { capability, left: '[CQ:at,qq=1]', right: 'Beta' }],
+      [capability + '-too-long', { capability, left: 'Alpha', right: 'x'.repeat(129) }],
+    ]),
+    ...[
+      {}, { source: 'unknown' }, { source: 'bp' }, { source: 'bp', bp_rank: 0 },
+      { source: 'bp_range' }, { source: 'bp_range', bp_start: 2 },
+      { source: 'bp_range', bp_start: 5, bp_end: 2 }, { source: 'bp_range', bp_start: 1, bp_end: 101 },
+      { source: 'beatmap_score' }, { source: 'beatmap_score', beatmap_id: -1 },
+      { source: 'beatmap_score', beatmap_id: 1, mods: 'HDD' },
+      { source: 'beatmap_score', beatmap_id: 1, mods: 'NMHD' },
+      { source: 'beatmap_score', beatmap_id: 1, mods: ['HD'] },
+      { source: 'recent_play', mods: 'HD' }, { source: 'recent_pass', bp_rank: 1 },
+      { source: 'bp', bp_rank: 2, beatmap_id: 1 },
+    ].map((args, i) => ['score_image-invalid-' + i, { capability: 'score_image', ...args }]),
   ];
   for (const [label, params] of rejectCases) {
     const result = validateOperation({ type: 'query_osu', params });
@@ -248,8 +297,14 @@ console.log('\n=== A3: query_osu parameter applicability ===');
 
   const allowCases = [
     ['bp+bp_rank', { capability: 'bp', bp_rank: 1 }],
-    ['bp+bp_range-100', { capability: 'bp', bp_start: 1, bp_end: 100 }],
-    ['bp+bp_range-100-compact', { capability: 'bp', bp_start: 1, bp_end: 100, compact: true }],
+    ['bp_range-100', { capability: 'bp_range', bp_start: 1, bp_end: 100 }],
+    ['bp-single-compact', { capability: 'bp', bp_rank: 1, compact: true }],
+    ['card-dsml-rank', { capability: 'score_image', source: 'bp', bp_rank: '2' }],
+    ['card-dsml-range', { capability: 'score_image', source: 'bp_range', bp_start: '11', bp_end: '30' }],
+    ['card-nm', { capability: 'score_image', source: 'beatmap_score', beatmap_id: '42', mods: 'NM' }],
+    ['card-mods', { capability: 'score_image', source: 'beatmap_score', beatmap_id: 42, mods: 'HDDA' }],
+    ['card-recent', { capability: 'score_image', source: 'recent_play' }],
+    ['card-passed', { capability: 'score_image', source: 'recent_pass' }],
     ['recent+username+bot', { capability: 'recent', username: '[TST]Alpha', bot: 'yumu' }],
     ['recent+kanon-selector', { capability: 'recent', username: '[TST]Alpha', bot: 'kanon' }],
     ['recommend+username', { capability: 'recommend', username: '[TST]Alpha' }],
@@ -267,6 +322,10 @@ console.log('\n=== A3: query_osu parameter applicability ===');
   // requiredFor are satisfied) or reject it. No accepted-but-ignored cell may
   // exist.
   const paramValues = {
+    filters: { starMax: 5 },
+    source: 'bp',
+    left: 'Alpha',
+    right: 'Beta',
     username: '[TST]Alpha',
     bot: 'yumu',
     bp_rank: 1,
@@ -279,28 +338,34 @@ console.log('\n=== A3: query_osu parameter applicability ===');
     misses: 1,
     limit: 5,
   };
-  for (const param of QUERY_OSU_PARAMS.filter((entry) => entry.exposed)) {
-    for (const capability of CAPABILITY_CATALOG.filter((entry) => entry.callable)) {
-      const params = { capability: capability.name };
-      if (capability.family === 'beatmap') params.beatmap_id = 5518740;
+  const callable = CAPABILITY_CATALOG.filter(entry => entry.callable);
+  for (const capability of callable) {
+    const params = exampleParams(capability);
+    const result = validateOperation({ type: 'query_osu', params });
+    check(result.ok, 'valid-base-' + capability.name, JSON.stringify({ params, result }));
+    for (const param of QUERY_OSU_PARAMS.filter(p => p.requiredFor?.includes(capability.name))) {
+      const incomplete = { ...params };
+      delete incomplete[param.name];
+      check(!validateOperation({ type: 'query_osu', params: incomplete }).ok,
+        'required-' + capability.name + '-' + param.name, JSON.stringify(incomplete));
+    }
+  }
+  for (const param of QUERY_OSU_PARAMS.filter(entry => entry.exposed)) {
+    assert.notEqual(paramValues[param.name], undefined, 'Missing fixture for ' + param.name);
+    for (const capability of callable) {
+      const params = exampleParams(capability, param.name);
       if (param.name === 'bp_start') params.bp_end = 10;
       if (param.name === 'bp_end') params.bp_start = 1;
       params[param.name] = paramValues[param.name];
-      const allowed = (!param.allowedFor || param.allowedFor.includes(capability.name));
-      const required = QUERY_OSU_PARAMS
-        .filter((entry) => entry.requiredFor?.includes(capability.name))
-        .every((entry) => params[entry.name] !== undefined);
       const result = validateOperation({ type: 'query_osu', params });
-      const expectedOk = allowed && required;
+      const expectedOk = !param.allowedFor || param.allowedFor.includes(capability.name);
       check(result.ok === expectedOk, `param-matrix-${param.name}-${capability.name}`, JSON.stringify({ params, result, expectedOk }));
     }
   }
 
-  // compact is deliberately unexposed, but it is still a runtime parameter:
-  // bp consumes it, every other callable capability must reject it.
-  for (const capability of CAPABILITY_CATALOG.filter((entry) => entry.callable)) {
-    const params = { capability: capability.name, compact: true };
-    if (capability.family === 'beatmap') params.beatmap_id = 5518740;
+  // compact is internal to single BP queries.
+  for (const capability of callable) {
+    const params = { ...exampleParams(capability), compact: true };
     const result = validateOperation({ type: 'query_osu', params });
     check(result.ok === (capability.name === 'bp'), `param-matrix-compact-${capability.name}`, JSON.stringify({ params, result }));
   }
@@ -523,12 +588,19 @@ console.log('\n=== DSML textual tool calls share caps and guards ===');
     () => llmResponse('done'),
   ]);
   const result = await runCapLoop(chat, successExecutor(execLog));
+  // The tool loop cannot invent a success or a canned reply. The outer
+  // conversation handler owns any user-facing failure notice.
   check(
-    execLog.length === 0 && chat.callCount() === 1 &&
-    result.text.length > 0 && !/[<>]|invoke|parameter|tool_calls/i.test(result.text),
+    execLog.length === 0 && chat.callCount() === 1 && result.toolCallsMade === 0 &&
+    result.text === '' && !result.directContent && !result.images.length && !result.deliverOnlyImages.length,
     'dsml-unexposed-name-fail-closed',
     JSON.stringify({ exec: execLog.length, chatCalls: chat.callCount(), result }),
   );
+  const mixed = scriptedChat([() => llmResponse('只保留这句。\n' +
+    dsmlCalls([{ name: 'query_bot', args: { bot: 'yumu', command: 'recent' } }]))]);
+  const visible = await runCapLoop(mixed, successExecutor(execLog));
+  check(execLog.length === 0 && visible.text.trim() === '只保留这句。',
+    'dsml-preserve-visible-text-only', JSON.stringify(visible));
 }
 
 {
@@ -591,8 +663,10 @@ console.log('\n=== A4: schema/runtime drift ===');
   const properties = queryOsu.function.parameters.properties;
   check(String(properties.bp_start.description).includes('100'), 'drift-bp-start-100', properties.bp_start.description);
   check(!String(properties.bp_start.description).includes('20'), 'drift-bp-start-not-20', properties.bp_start.description);
-  check(!String(properties.bot.description).includes('忽略'), 'drift-bot-not-ignore', properties.bot.description);
-  check(String(properties.bot.description).includes('仅 capability=recent'), 'drift-bot-recent-only', properties.bot.description);
+  const withBot = CAPABILITY_CATALOG.filter(c => c.callable && c.phase !== 'image')
+    .filter(c => validateOperation({ type: 'query_osu', params: { ...exampleParams(c), bot: 'kanon' } }).ok)
+    .map(c => c.name);
+  check(JSON.stringify(withBot) === '["recent"]', 'drift-bot-recent-only', JSON.stringify(withBot));
   check(JSON.stringify(properties.bot.enum) === JSON.stringify(['yumu', 'kanon']), 'drift-bot-supported-selectors-only', JSON.stringify(properties.bot));
   check(validateOperation({ type: 'query_osu', params: { capability: 'recent', bot: 'evil' } }).ok === false, 'drift-bot-enum-enforced', 'unknown bot accepted');
   check(properties.username.maxLength === 128, 'drift-username-max-length', JSON.stringify(properties.username));
