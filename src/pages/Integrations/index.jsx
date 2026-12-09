@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../lib/api.js';
+import { useQQOnline } from '../../components/QQAccount.jsx';
 
 // 版式对齐原型 PAGES.integrations：OneBot / 外部 bot / 联网搜索 / 回调，断了直接标红。
 const botLabels = { yumu: 'Yumu / 雨沐', kanon: 'Kanon / 猫猫', hydrant: 'Hydrant / 消防栓', lazybot: 'LazyBot' };
@@ -58,7 +59,7 @@ export function IntegrationsPage({ db, oneBot, saveSettings, refreshState }) {
     } finally { setConnecting(false); }
   };
 
-  const online = oneBot.accountOnline === false ? false : Boolean(oneBot.transportConnected && oneBot.apiReachable !== false);
+  const online = useQQOnline(oneBot);
   const friendlyError = oneBot.lastError?.includes('ECONNREFUSED') ? 'OneBot WebSocket 拒绝连接，请检查 NapCat 是否运行以及端口是否一致。' : oneBot.lastError || '';
   const externalBots = useMemo(() => status?.bots || [], [status]);
   const renderer = status?.renderer;

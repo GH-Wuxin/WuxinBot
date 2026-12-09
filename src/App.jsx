@@ -8,6 +8,7 @@ import './styles/prototype.css';
 import './styles/overrides.css';
 import './pages/Dashboard/usage.css';
 import { AppShell } from './components/layout/AppShell.jsx';
+import { QQAccountProvider } from './components/QQAccount.jsx';
 import { DashboardPage } from './pages/Dashboard/index.jsx';
 import { GroupsPage } from './pages/Groups/index.jsx';
 import { RandomImagesPage } from './pages/RandomImages/index.jsx';
@@ -29,6 +30,10 @@ import { RuntimePage } from './pages/Runtime/index.jsx';
 import { api, rememberAdminPassword, resetAdminAuthPrompt } from './lib/api.js';
 
 export function App() {
+  return <QQAccountProvider><Console /></QQAccountProvider>;
+}
+
+function Console() {
   const [tab, setTab] = useState('overview');
   const [selection, setSelection] = useState({});
   const navigate = (page, next = {}) => { setSelection(next); setTab(page); };

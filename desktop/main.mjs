@@ -1,8 +1,9 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, Notification, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ProcessManager } from './process-manager.mjs';
+import { NapcatLogin } from './napcat-login.mjs';
 import {
   desktopAllowedOrigins,
   desktopDocumentIdentity,
@@ -57,6 +58,9 @@ let manager = null;
 let quitting = false;
 let shutdownPromise = null;
 let diagnosticLogPath = null;
+let qqLogin = null;
+let qqMonitor = null;
+let qqNotification = null;
 
 function log(message) {
   const line = `[desktop] ${message}`;
@@ -114,13 +118,7 @@ async function loadUrlWithRetry(url, attempts = 16) {
 
 async function loadConsole() {
   const localIndex = packagedIndex;
-  // 新版控制台由服务端托管（console/），与 API 同源；优先加载它，
-  // 服务没起来时再退回打包进来的旧渲染层。
-  if (!devUrl) {
-    const served = await loadUrlWithRetry(productionApi, 20);
-    if (served) { log('控制台已加载（服务端 console）'); return; }
-    log('服务端控制台不可用，回退本地渲染层');
-  }
+  // QQ login and process controls must work even before the API starts.
   if (!devUrl && fs.existsSync(localIndex)) {
     log(`加载本地控制台：${localIndex}`);
     try {
@@ -239,7 +237,34 @@ function guardIpc(handler) {
   };
 }
 
+function notifyQQDrop() {
+  if (!mainWindow || mainWindow.isDestroyed() || quitting || !Notification.isSupported()) return;
+  if (mainWindow.isVisible() && !mainWindow.isMinimized()) return;
+  qqNotification?.close();
+  qqNotification = new Notification({
+    title: 'Pippi 的 QQ 已掉线',
+    body: '点击打开 WuxinBot，重新登录机器人账号。',
+    icon: path.join(projectRoot, 'dist', 'icon.png'),
+  });
+  qqNotification.on('click', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    mainWindow.webContents.send('qq:open');
+  });
+  qqNotification.show();
+}
+
 function registerIpc() {
+  const loginDocuments = desktopAllowedOrigins({ devUrl, packagedIndex: devUrl ? '' : packagedIndex });
+  ipcMain.handle('qq:login', guardIpc((event, action, sessionId, showQr) => {
+    if (!isAllowedDesktopUrl(event.senderFrame.url, loginDocuments)
+      || !['status', 'start', 'quick', 'refresh', 'restart', 'web'].includes(action)) {
+      throw new Error('QQ_LOGIN_NOT_ALLOWED');
+    }
+    return qqLogin.run(action, String(sessionId || ''), showQr === true);
+  }));
   ipcMain.handle('runtime:state', guardIpc(() => manager.state()));
   ipcMain.handle('runtime:start', guardIpc((_event, id) => manager.start(String(id))));
   ipcMain.handle('runtime:stop', guardIpc((_event, id) => manager.stop(String(id))));
@@ -485,6 +510,19 @@ async function boot() {
     onLog: sendLog,
   });
   await manager.initialize();
+  if (process.platform === 'win32') app.setAppUserModelId('local.wuxinbot.desktop');
+  qqLogin = new NapcatLogin({
+    manager,
+    dataDir: process.env.DATA_DIR || process.env.WUXIN_PRODUCTION_DATA_DIR || path.join(app.getPath('appData'), 'Wuxin'),
+    openExternal: url => shell.openExternal(url),
+    onDrop: notifyQQDrop,
+  });
+  // Chromium throttles hidden windows. Keep watching in the main process,
+  // without polling twice when an open console is already checking the account.
+  qqMonitor = setInterval(() => {
+    if (Date.now() - qqLogin.lastRead > 9000 && !qqLogin.busy) void qqLogin.run();
+  }, 12000);
+  qqMonitor.unref();
   registerIpc();
   const storedAutoLaunch = autoLaunchState();
   if (storedAutoLaunch !== manager.settings.autoLaunch) await manager.updateSettings({ autoLaunch: storedAutoLaunch });
@@ -510,6 +548,8 @@ if (!singleInstance) {
     if (quitting) return;
     event.preventDefault();
     quitting = true;
+    clearInterval(qqMonitor);
+    qqNotification?.close();
     closeAllSseStreams();
     void shutdownManagedProcesses().catch((error) => log(`进程清理失败：${error.message || error}`)).finally(() => app.exit(0));
   });

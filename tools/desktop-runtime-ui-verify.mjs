@@ -20,13 +20,18 @@ async function openRuntimePage(t) {
       import React from 'react';
       import { createRoot } from 'react-dom/client';
       import { RuntimePage } from './src/pages/Runtime/index.jsx';
+      import { QQAccountProvider } from './src/components/QQAccount.jsx';
+      import { AppShell } from './src/components/layout/AppShell.jsx';
       import './src/styles/tokens.css';
       import './src/styles/globals.css';
       import './src/styles/components.css';
       import './src/styles/runtime.css';
       import './src/styles/prototype.css';
       import './src/styles/overrides.css';
-      createRoot(document.getElementById('root')).render(<React.StrictMode><RuntimePage standalone /></React.StrictMode>);
+      const content = window.testShell
+        ? <AppShell page="overview" db={{ settings: { selfQq: '11111' } }} />
+        : <RuntimePage standalone />;
+      createRoot(document.getElementById('root')).render(<React.StrictMode><QQAccountProvider>{content}</QQAccountProvider></React.StrictMode>);
     ` },
     bundle: true, write: false, outdir: 'out', define: { 'process.env.NODE_ENV': '"development"' },
   });
@@ -238,4 +243,107 @@ test('startup summary reports timeout, partial failure, global error and empty s
       assert.match(await page.locator('.proc').filter({ hasText: '测试服务' }).innerText(), /PID 5678/);
     }
   }
+});
+
+test('QQ login works before the backend, replaces QR locally and closes only after a healthy heartbeat', async t => {
+  const { page, url } = await openRuntimePage(t);
+  let health = null;
+  await page.route('**/api/health', route => health ? route.fulfill({ json: { onebot: health } }) : route.abort());
+  await page.route(target => target.protocol === 'https:', route => route.abort());
+  await page.addInitScript(() => {
+    const data = window.fixture = { phase: 'offline', rotations: 0, restarts: 0, quick: 0 };
+    const status = async qr => ({
+      phase: data.phase, sessionId: 'test', web: true, canRestart: true, enabled: true,
+      expected: '12345', nick: 'Pippi', quick: true,
+      qr: qr && data.phase === 'login' ? 'local-qr-' + data.rotations : undefined,
+    });
+    window.desktop = {
+      isDesktop: true,
+      runtime: { getState: async () => ({ settings: {}, processes: [] }), getAutoLaunch: async () => false, onLog: () => () => {} },
+      qq: {
+        status, onOpen: handler => { data.open = handler; return () => {}; },
+        restart: async () => { data.restarts++; data.phase = 'login'; return status(); },
+        quick: async () => { data.quick++; return { error: '快捷登录未完成' }; },
+        refresh: async () => { data.rotations++; return status(true); },
+      },
+    };
+  });
+  await page.goto(url);
+  const dialog = page.getByRole('dialog');
+  const click = name => dialog.getByRole('button', { name, exact: true }).click();
+  await page.getByText('重新登录', { exact: true }).waitFor();
+  await page.locator('.runtime-standalone header .qq-avatar-button').click();
+  await click('重启并重新登录');
+  assert.equal(await page.evaluate(() => window.fixture.restarts), 0);
+  await click('取消');
+  await click('重启并重新登录');
+  await click('重启机器人 QQ');
+  await click('快捷登录');
+  await dialog.getByText('快捷登录未完成').waitFor();
+  await click('扫码登录');
+  const code = dialog.locator('.qq-code svg');
+  await code.waitFor();
+  const old = await code.innerHTML();
+  await click('刷新二维码');
+  await page.waitForFunction(previous => {
+    const svg = document.querySelector('.qq-code svg');
+    return svg && svg.innerHTML !== previous;
+  }, old);
+  assert.equal(await page.evaluate(() => JSON.stringify(localStorage).includes('local-qr')), false);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.qq-code').count(), 0);
+  await page.evaluate(() => window.fixture.open());
+  await dialog.waitFor();
+  await page.evaluate(() => { window.fixture.phase = 'loggedIn'; });
+  await dialog.getByText('QQ 已登录', { exact: true }).waitFor();
+  health = { transportConnected: true, apiReachable: true, accountOnline: true, heartbeatFresh: false };
+  await dialog.getByText('正在连接 OneBot', { exact: true }).waitFor();
+  health.heartbeatFresh = true;
+  await dialog.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'QQ 账号管理，在线' }).click();
+  await dialog.getByText('运行中', { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => [window.fixture.restarts, window.fixture.quick, window.fixture.rotations]), [1, 1, 1]);
+});
+
+test('the top-right avatar opens login and follows the live QQ in both places, including after an image failure', async t => {
+  const { page, url } = await openRuntimePage(t);
+  await page.route('**/api/health', route => route.fulfill({ json: { onebot: {
+    transportConnected: true, apiReachable: true, accountOnline: true, heartbeatFresh: true,
+  } } }));
+  await page.route(target => target.protocol === 'https:', route => {
+    const image = new URL(route.request().url());
+    if (image.hostname !== 'q1.qlogo.cn' || image.searchParams.get('nk') === '33333') return route.abort();
+    return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="16" fill="pink"/></svg>' });
+  });
+  await page.addInitScript(() => {
+    window.testShell = true;
+    window.currentQQ = '22222';
+    window.desktop = { isDesktop: true, qq: {
+      status: async () => ({ phase: 'loggedIn', actual: window.currentQQ, expected: '11111', nick: 'Pippi' }),
+      onOpen: () => () => {},
+    } };
+  });
+  await page.goto(url);
+  const avatar = page.locator('.topbar-right > button:last-child.qq-avatar-button');
+  const dialog = page.getByRole('dialog');
+  const photo = avatar.locator('img');
+  await photo.waitFor();
+  await page.waitForFunction(() => document.querySelector('.qq-avatar-button img')?.naturalWidth === 32);
+  assert.equal(new URL(await photo.getAttribute('src')).searchParams.get('nk'), '22222');
+  await page.locator('.topbar-right .qq-status').click();
+  assert.equal(await dialog.count(), 0);
+  await avatar.focus();
+  await page.keyboard.press('Enter');
+  await dialog.waitFor();
+  assert.equal(await dialog.locator('.qq-profile img').getAttribute('src'), await photo.getAttribute('src'));
+  await page.evaluate(() => { window.currentQQ = '33333'; document.dispatchEvent(new Event('visibilitychange')); });
+  await dialog.locator('.qq-profile span.avatar').waitFor();
+  await page.keyboard.press('Escape');
+  await avatar.locator('span.avatar').waitFor();
+  await avatar.click();
+  await dialog.waitFor();
+  await page.evaluate(() => { window.currentQQ = '44444'; document.dispatchEvent(new Event('visibilitychange')); });
+  await page.waitForFunction(() => [...document.querySelectorAll('.qq-avatar-button img,.qq-profile img')]
+    .filter(img => img.naturalWidth && new URL(img.src).searchParams.get('nk') === '44444').length === 2);
+  assert.equal(await dialog.locator('.qq-profile img').getAttribute('src'), await photo.getAttribute('src'));
 });

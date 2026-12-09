@@ -5,6 +5,19 @@ contextBridge.exposeInMainWorld('desktop', {
   platform: process.platform,
   apiBaseUrl: process.env.WUXIN_DESKTOP_API_BASE || '',
   apiTransport: process.env.WUXIN_DESKTOP_API_TRANSPORT === 'fetch' ? 'fetch' : 'bridge',
+  qq: {
+    status: (showQr = false) => ipcRenderer.invoke('qq:login', 'status', '', showQr),
+    start: () => ipcRenderer.invoke('qq:login', 'start'),
+    quick: id => ipcRenderer.invoke('qq:login', 'quick', id),
+    refresh: id => ipcRenderer.invoke('qq:login', 'refresh', id),
+    restart: id => ipcRenderer.invoke('qq:login', 'restart', id),
+    web: id => ipcRenderer.invoke('qq:login', 'web', id),
+    onOpen: handler => {
+      const listener = () => handler();
+      ipcRenderer.on('qq:open', listener);
+      return () => ipcRenderer.removeListener('qq:open', listener);
+    },
+  },
   runtime: {
     getState: () => ipcRenderer.invoke('runtime:state'),
     start: (id) => ipcRenderer.invoke('runtime:start', id),

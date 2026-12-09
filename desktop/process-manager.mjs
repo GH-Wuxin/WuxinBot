@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { identifyNapcat, napcatConfig, stopNapcatTargets } from './napcat-instance.mjs';
 import {
   collectOwnedProcesses, describeProcesses, findMatchingProcesses, isLiveChild, listPortListeners, listSystemProcesses,
   loopbackListeners, probePort, processEntry, runFile, sameProcess, waitForPort,
@@ -612,8 +613,8 @@ export class ProcessManager {
     return findMatchingProcesses(definition, processes);
   }
 
-  async inspect() {
-    const [processes, listeners] = await Promise.allSettled([this.runtime.listProcesses(), this.runtime.listListeners()]);
+  async inspect(options) {
+    const [processes, listeners] = await Promise.allSettled([this.runtime.listProcesses(options), this.runtime.listListeners(options)]);
     if (processes.status === 'rejected') throw new Error(`无法检测系统进程：${compactError(processes.reason?.message || processes.reason)}`);
     if (listeners.status === 'rejected') throw new Error(`无法检测监听端口：${compactError(listeners.reason?.message || listeners.reason)}`);
     return {
@@ -678,6 +679,13 @@ export class ProcessManager {
       const managed = owned.length > 0;
       const port = await this.portStatus(definition, snapshot, owned, { matches });
       const running = managed || matches.length > 0;
+      // NapCat can be fully available for login before its OneBot port exists.
+      // QQ/OneBot health is reported separately by the account panel.
+      if (definition.id === 'napcat' && running && !port.open) {
+        try {
+          port.ready = identifyNapcat(definition, snapshot, napcatConfig(definition).port).kind === 'ready';
+        } catch { /* WebUI may still be starting. */ }
+      }
       const requirementErrors = missingRequirements(definition);
       const available = commandExists(definition.command) && requirementErrors.length === 0;
       if (running && port.ready) this.lastErrors.delete(definition.id);
@@ -751,6 +759,7 @@ export class ProcessManager {
       throw new Error(`${definition.label} 无法启动：${error}`);
     }
     if (existing.length || owned.length) {
+      if (id === 'napcat' && !port.ready) return { alreadyRunning: true, ready: false, starting: true };
       if (!port.ready) throw new Error(`${definition.label} 已有进程，但端口 ${definition.port} 尚未就绪，请查看日志`);
       this.lastErrors.delete(id);
       return { alreadyRunning: true, ready: true, managed: owned.length > 0, pids: [...new Set([...existing, ...owned].map((item) => item.pid))] };
@@ -808,7 +817,9 @@ export class ProcessManager {
       windowsHide: true,
       detached: false,
       shell: false,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      // NapCat prints its login QR and management URL to the console. Do not
+      // copy either into Desktop's persistent logs or renderer error messages.
+      stdio: id === 'napcat' ? 'ignore' : ['ignore', 'pipe', 'pipe'],
     });
     let stderrTail = '';
     child.stderr?.on('data', (chunk) => {
@@ -853,6 +864,7 @@ export class ProcessManager {
       child.once('error', reject);
     });
     ensureActive();
+    if (id === 'napcat') return { started: true, ready: false, starting: true, pid: child.pid };
     if (definition.port) {
       const failed = () => Boolean(child.lastError || child.intentionalStop || child.signalCode || child.exitCode !== null && child.exitCode !== 0);
       const ready = await waitForPort(definition.port, {
@@ -901,6 +913,24 @@ export class ProcessManager {
     return true;
   }
 
+  async restartNapcat(identity) {
+    if (this.closing || this.napcatRestarting) throw new Error('QQ 服务暂时无法重启');
+    this.napcatRestarting = true;
+    const generation = this.startGeneration;
+    const stops = this.stopGenerations.get('napcat');
+    try {
+      const definition = this.getDefinition('napcat');
+      const snapshot = await this.inspect();
+      const instance = identifyNapcat(definition, snapshot, napcatConfig(definition).port);
+      if (!definition.enabled || !identity || identity !== instance.identity) throw new Error('QQ 实例已变化');
+      await stopNapcatTargets(instance.targets, this.runtime.runFile);
+      if (this.closing || generation !== this.startGeneration || stops !== this.stopGenerations.get('napcat')) {
+        throw new Error('重启已取消');
+      }
+      return await this.start('napcat');
+    } finally { this.napcatRestarting = false; }
+  }
+
   async stop(id) {
     const definition = this.getDefinition(id);
     if (!definition) throw new Error(`未知进程：${id}`);
@@ -915,6 +945,14 @@ export class ProcessManager {
     if (!owned.length) return { stopped: false, notManaged: true, pids: [] };
     const originalPids = owned.map((item) => item.pid);
     const launchedDefinition = launch.definition;
+    if (id === 'napcat') {
+      const instance = identifyNapcat(launchedDefinition, snapshot);
+      if (instance.targets[0]?.pid !== launch.pid || !owned.some(row => sameProcess(row, instance.targets[0]))) {
+        throw new Error('无法确认机器人 QQ 进程归属，已取消停止。');
+      }
+      await stopNapcatTargets(instance.targets, this.runtime.runFile);
+      return { stopped: true, pids: instance.targets.map(row => row.pid) };
+    }
     const port = await this.portStatus(launchedDefinition, snapshot, owned, { managedOnly: true });
     if (port.ready && launchedDefinition.stopCommand && commandExists(launchedDefinition.stopCommand)) {
       try { await this.runtime.runFile(launchedDefinition.stopCommand, normalizeArgs(launchedDefinition.stopArgs)); } catch (error) {
@@ -952,6 +990,7 @@ export class ProcessManager {
    * terminated, so a stale PID from an earlier snapshot can never be killed.
    */
   async takeOver(id) {
+    if (id === 'napcat') throw new Error('QQ 服务不允许按端口接管进程。请打开 QQ 账号管理。');
     if (this.closing) throw new Error('Desktop 正在退出，接管已取消');
     if (!this.config) await this.initialize();
     const definition = this.getDefinition(id);

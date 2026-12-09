@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, Circle, Loader2 } from 'lucide-react';
 import { ConfirmDialog } from '../../components/ui/index.jsx';
+import { QQAvatarButton, QQBanner, QQStatus, useQQ } from '../../components/QQAccount.jsx';
 
 // 版式对齐原型 PAGES.runtime：数字卡 + PROCESS GROUP 分组 + .proc 卡片。
 const statusCopy = {
@@ -43,6 +44,7 @@ function editableDraft(process) {
 }
 
 export function RuntimePage({ standalone = false, onServerReady, loadError = '' }) {
+  const qq = useQQ();
   const desktop = isDesktop();
   const [snapshot, setSnapshot] = useState(null);
   const [busy, setBusy] = useState('');
@@ -260,13 +262,14 @@ export function RuntimePage({ standalone = false, onServerReady, loadError = '' 
     {groups.map((group) => <section key={group.label} className="proc-group">
       <div className="proc-group-head"><span className="proc-eyebrow">PROCESS GROUP</span><h2>{group.label}</h2><span className="muted">{group.processes.length} 个组件</span></div>
       {group.processes.map((process) => {
-        const label = process.status === 'running' && process.source === 'external' ? '已在运行' : statusLabel(process.status)[0];
+        const account = process.id === 'napcat' ? qq : null;
+        const label = account ? account.status.label : process.status === 'running' && process.source === 'external' ? '已在运行' : statusLabel(process.status)[0];
         const isBusy = controlsDisabled;
         return <div className={'proc' + (busy === process.id ? ' is-starting' : '')} key={process.id}>
           <div className="proc-head">
-            <span className="status-dot" style={{ background: dotColor(process.status) }} />
+            <span className="status-dot" style={{ background: account && !account.status.online ? 'var(--amber)' : dotColor(process.status) }} />
             <b>{process.label}</b>
-            <span className={'chip' + (process.status === 'running' ? ' chip--mint' : process.status === 'conflict' || process.status === 'missing' ? ' chip--amber' : '')}>{label}</span>
+            <span className={'chip' + (account ? (account.status.online ? ' chip--mint' : ' chip--amber') : process.status === 'running' ? ' chip--mint' : process.status === 'conflict' || process.status === 'missing' ? ' chip--amber' : '')}>{label}</span>
           </div>
           <div className="proc-meta">{processSummary(process)}{process.status !== 'conflict' && process.port ? ` · 端口 ${process.port}` : ''}</div>
           <div className="proc-toggles">
@@ -278,9 +281,10 @@ export function RuntimePage({ standalone = false, onServerReady, loadError = '' 
             </span>
           </div>
           <div className="proc-actions">
+            {account && <button type="button" className="btn btn-sm btn-primary" onClick={account.show}>QQ 账号管理</button>}
             <button type="button" className="btn btn-sm" disabled={isBusy || process.status !== 'stopped' || !process.enabled} onClick={() => invoke(process.id, () => window.desktop.runtime.start(process.id))}>启动</button>
             <button type="button" className="btn btn-sm" disabled={stopDisabled || !process.managed && !process.startPending && busy !== process.id} onClick={() => stopNow(process.id)}>{stopping === process.id ? '停止中…' : '停止'}</button>
-            <button type="button" className="btn btn-sm" disabled={isBusy || !process.enabled || process.status === 'missing' || process.status === 'conflict' || process.source === 'external'} onClick={() => invoke(`restart:${process.id}`, () => window.desktop.runtime.restart(process.id))}>重启</button>
+            {!account && <button type="button" className="btn btn-sm" disabled={isBusy || !process.enabled || process.status === 'missing' || process.status === 'conflict' || process.source === 'external'} onClick={() => invoke(`restart:${process.id}`, () => window.desktop.runtime.restart(process.id))}>重启</button>}
             <button type="button" className="btn btn-sm btn-ghost" onClick={() => editing === process.id ? (setEditing(''), setDraft(null)) : beginEdit(process)}>配置</button>
           </div>
 
@@ -291,7 +295,7 @@ export function RuntimePage({ standalone = false, onServerReady, loadError = '' 
               <span> PID {item.pid}{item.kind === 'matching' ? ' · 同组件的其他实例' : item.kind === 'foreign' ? ' · 其他进程' : ''}</span>
               {item.executablePath && <div style={{ fontSize: 11 }}>{item.executablePath}</div>}
             </div>)}
-            <button type="button" className="btn btn-sm" style={{ marginTop: 10 }} disabled={isBusy} onClick={() => setTakingOver(process)}>停止占用进程并启动</button>
+            {process.id !== 'napcat' && <button type="button" className="btn btn-sm" style={{ marginTop: 10 }} disabled={isBusy} onClick={() => setTakingOver(process)}>停止占用进程并启动</button>}
           </div>}
 
           {editing === process.id && draft && <div className="note" style={{ marginTop: 12 }}>
@@ -332,8 +336,10 @@ export function RuntimePage({ standalone = false, onServerReady, loadError = '' 
         <img className="brand-puck brand-logo" src="./icon.png" width="34" height="34" alt="" aria-hidden="true" style={{ width: 34, height: 34 }} />
         <strong style={{ fontSize: 16 }}>WuxinBot Desktop</strong>
         <span className="muted" style={{ fontSize: 12 }}>本地运行控制</span>
+        <QQStatus />
+        <QQAvatarButton />
       </header>
-      <main style={{ maxWidth: 1320, margin: '0 auto' }}>{content}{logCard}{takeoverDialog}</main>
+      <main style={{ maxWidth: 1320, margin: '0 auto' }}><QQBanner />{content}{logCard}{takeoverDialog}</main>
     </div>;
   }
 
@@ -347,7 +353,8 @@ function StartupPanel({ startup, processes, now }) {
   const rows = startup.ids.map((id) => {
     const process = processes.find((entry) => entry.id === id) || { id, label: id };
     const result = results.get(id);
-    const state = result?.ok === false && !result.cancelled ? 'failed'
+    const pendingQQ = id === 'napcat' && result?.ok && result.result?.starting && !process.ready && !['missing', 'conflict', 'unready', 'stopped'].includes(process.status);
+    const state = pendingQQ ? 'starting' : result?.ok === false && !result.cancelled ? 'failed'
       : result?.cancelled || startup.cancelledIds.includes(id) ? 'cancelled'
         : process.status === 'running' && process.ready ? 'ready'
           : ['conflict', 'missing', 'unready'].includes(process.status) || done ? 'failed' : 'starting';
@@ -364,7 +371,7 @@ function StartupPanel({ startup, processes, now }) {
   const success = done && total > 0 && ready === total && !startup.error;
   const badge = !done ? (cancelled ? '正在取消' : '启动中')
     : failed || startup.error ? (ready ? '部分失败' : '启动失败')
-      : cancelled ? '已取消' : success ? '启动完成' : '没有待启动组件';
+      : cancelled ? '已取消' : success ? '启动完成' : total ? '等待服务就绪' : '没有待启动组件';
   const elapsed = (Math.max(0, (startup.finishedAt || now) - startup.startedAt) / 1000).toFixed(1);
   const percent = total ? Math.round((ready / total) * 100) : 0;
   const borderColor = !done ? 'rgba(255, 102, 170, 0.42)'

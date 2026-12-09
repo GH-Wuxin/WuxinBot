@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { usePollingResource } from '../../app/polling.js';
 import { api } from '../../lib/api.js';
 import { Avatar, groupAvatarUrl, userAvatarUrl } from '../../components/Avatar.jsx';
+import { useQQOnline } from '../../components/QQAccount.jsx';
 import { RefreshButton } from '../../components/ui/RefreshButton.jsx';
 import { usagePeriods, periodLabels, usageSummary, shortNumber, usageTime, usagePointLabel, usageAxis } from './usageView.js';
 import { usesOfficialOpenAI, estimateOpenAIModelsCost, formatUsd } from './openaiPricing.js';
@@ -31,7 +32,7 @@ export function DashboardPage({ db, oneBot, saveSettings, refreshState, onNaviga
   const settings = db.settings || {};
   const paused = Boolean(settings.globalPaused);
   const model = settings.effectiveModel || settings.model || '未设置';
-  const online = oneBot?.accountOnline !== false && Boolean(oneBot?.connected || oneBot?.transportConnected);
+  const online = useQQOnline(oneBot);
 
   const groups = db.groups || [];
   const enabledGroups = groups.filter((group) => group.enabled).length;
@@ -80,7 +81,7 @@ export function DashboardPage({ db, oneBot, saveSettings, refreshState, onNaviga
     {settings.tokenSavingMode && <div className="note" style={{ marginBottom: 12 }}>节能中：画像仍会更新，首次至少 50 条可用记录，后续至少 240 条新记录且间隔 12 小时；明确 @ 或私聊直接回复，名字提及仍由简短门控判断，暂不调整好感与心情。聊天使用精简提示词，仅保留表情包选择与发送；自主阅读和自动图片记忆暂停。</div>}
     <div className="hero">
       <div>
-        <span className="hero-eyebrow">{paused ? 'WuxinBot · 已暂停' : 'WuxinBot · 在线'}</span>
+        <span className="hero-eyebrow">WuxinBot · {paused ? '已暂停' : online ? '在线' : '未连接'}</span>
         <h2>今天已经回了 <em>{num(today.requests)}</em> 次请求</h2>
         <p>{enabledGroups} 个群在跑 · 平均延迟 {latencyMs ? (latencyMs / 1000).toFixed(1) + ' 秒' : '—'} · 缓存命中 {cacheRate == null ? '—' : cacheRate.toFixed(1) + '%'}</p>
       </div>

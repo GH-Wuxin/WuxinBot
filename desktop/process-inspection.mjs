@@ -18,9 +18,10 @@ export function runFile(command, args, options = {}) {
   });
 }
 
-export async function listSystemProcesses() {
+export async function listSystemProcesses({ napcatOnly = false } = {}) {
   if (WINDOWS) {
-    const script = 'Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine,@{Name="CreatedAt";Expression={$_.CreationDate.ToUniversalTime().ToString("o")}} | ConvertTo-Json -Compress';
+    const filter = napcatOnly ? ` -Filter "Name='QQ.exe' OR Name='NapCatWinBootMain.exe' OR Name='NapCatWinBootMain-patched.exe'"` : '';
+    const script = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process' + filter + ' -ErrorAction Stop | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine,@{Name="CreatedAt";Expression={$_.CreationDate.ToUniversalTime().ToString("o")}} | ConvertTo-Json -Compress';
     const { stdout } = await runFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script]);
     if (!stdout.trim()) return [];
     const parsed = JSON.parse(stdout);
@@ -75,11 +76,11 @@ export function parseHttpServiceState(output) {
   return queues.flatMap(({ pids, urls }) => urls.flatMap((url) => pids.map((pid) => ({ ...url, pid, httpSys: true }))));
 }
 
-export async function listPortListeners() {
+export async function listPortListeners({ napcatOnly = false } = {}) {
   if (WINDOWS) {
     const { stdout } = await runFile('netstat.exe', ['-ano', '-p', 'tcp']);
     const listeners = parseWindowsListeners(stdout);
-    if (!listeners.some((row) => row.pid === 4)) return listeners;
+    if (napcatOnly || !listeners.some((row) => row.pid === 4)) return listeners;
     try {
       const serviceState = await runFile('netsh.exe', ['http', 'show', 'servicestate', 'view=requestq', 'verbose=yes']);
       const httpOwners = parseHttpServiceState(serviceState.stdout);

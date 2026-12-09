@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { paletteForButton, pulseButton } from '../../lib/ripple.js';
 import { Avatar, userAvatarUrl } from '../Avatar.jsx';
+import { QQAvatarButton, QQBanner, QQStatus, useQQ } from '../QQAccount.jsx';
 
 // 结构与 class 名严格对齐原型 index.html 的 .topbar，不做重设计。
 const PRIMARY = [
@@ -86,6 +87,7 @@ export function AppShell({ page, onNavigate, db, oneBot, onPauseToggle, onLlmTog
   const paused = Boolean(db?.settings?.globalPaused);
   const llmEnabled = db?.settings?.llmEnabled !== false;
   const model = db?.settings?.effectiveModel || db?.settings?.model || '未设置';
+  const qq = useQQ();
   const online = oneBot?.accountOnline !== false && Boolean(oneBot?.connected || oneBot?.transportConnected);
   const isPrimary = PRIMARY.some((item) => item.id === page);
 
@@ -204,8 +206,8 @@ export function AppShell({ page, onNavigate, db, oneBot, onPauseToggle, onLlmTog
         </div>}
       </div>
       <div className="topbar-right">
-        <span className="status-dot" title={online ? 'OneBot 在线' : 'OneBot 未连接'} style={{ background: online ? 'var(--mint)' : 'var(--amber)' }} />
-        <span className="status-text" title={paused ? '已暂停' : model}>{paused ? '已暂停' : (online ? '已连接 · ' : '未连接 · ') + model}</span>
+        {qq ? <QQStatus /> : <span className="status-dot" title={online ? 'OneBot 在线' : 'OneBot 未连接'} style={{ background: online ? 'var(--mint)' : 'var(--amber)' }} />}
+        <span className="status-text" title={paused ? '已暂停' : model}>{paused ? '已暂停' : qq ? model : (online ? '已连接 · ' : '未连接 · ') + model}</span>
         <button
           type="button"
           id="llmToggleBtn"
@@ -227,9 +229,9 @@ export function AppShell({ page, onNavigate, db, oneBot, onPauseToggle, onLlmTog
             onPauseToggle();
           }}
         >{paused ? '恢复' : '暂停'}</button>
-        <span title={`Pippi · 机器人自身（QQ ${db?.settings?.selfQq || '未配置'}）`}>
+        {qq ? <QQAvatarButton /> : <span title={`Pippi · 机器人自身（QQ ${db?.settings?.selfQq || '未配置'}）`}>
           <Avatar name="Pippi" src={userAvatarUrl(db?.settings?.selfQq)} size={30} />
-        </span>
+        </span>}
       </div>
       {moreOpen && <div className="more-menu" id="moreMenu">
         {MORE_GROUPS.map((group) => <div key={group.title}>
@@ -245,6 +247,7 @@ export function AppShell({ page, onNavigate, db, oneBot, onPauseToggle, onLlmTog
       </div>}
     </header>
     <main id="view" className="view">
+      <QQBanner />
       {llmError && <div className="osu-inline-warning" role="alert">LLM 开关保存失败，{llmError}</div>}
       {children}
     </main>
