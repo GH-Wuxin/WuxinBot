@@ -47,6 +47,7 @@ try{
   const second=await runSandboxPreview(next);
   assert.ok(second.sent.length);
   assert.ok(JSON.stringify(requests.at(-1).messages).includes('沙盒回复'));
+  assert.equal(JSON.stringify(requests.at(-1).messages).split('语句结尾多加语气词，尽量不要使用动词结尾').length-1,1);
   const fork=await runSandboxPreview({...next,forkFrom:second.messageId,personality:'REVISED'});
   assert.notEqual(fork.sessionId,first.sessionId);
   const replay=JSON.stringify(requests.at(-1).messages);

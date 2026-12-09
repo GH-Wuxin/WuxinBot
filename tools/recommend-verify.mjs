@@ -573,7 +573,9 @@ for (const mode of ['model_first', 'legacy']) {
     const tools = modelRequests[0]?.tools || [];
     const tool = tools.find(t => t.function.name === name)?.function;
     strict.ok(tool, 'missing ' + name + ', sent ' + JSON.stringify(sent));
-    strict.ok(tool.description.includes(marker));
+    strict.ok(!tool.description.includes(marker),'operator preferences must not modify the tool contract');
+    strict.ok(modelRequests[0].messages[0].content.includes(marker),'retain the original wording separately');
+    strict.ok(tool.description.includes('filters') && tool.description.includes('时长用秒'));
     const schema = tool.parameters.properties.filters;
     strict.equal(schema.additionalProperties, false);
     strict.equal(schema.properties.lengthMax.type, 'integer');

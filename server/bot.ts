@@ -599,12 +599,6 @@ export function conversationPlan(liveDb, event, canSend = true) {
   const botTools = !savingMode && hasEnabledBots
     ? buildBotToolSchemas(registryForTurn, { surface: modelFirstRuntime ? 'v2' : 'legacy' })
     : [];
-  const filterPrompt = liveDb.settings.personaModulePrompts?.recommendation_filter;
-  if (filterPrompt) {
-    const recommendation = botTools.find(tool => tool.function.name === (modelFirstRuntime ? 'osu_recommend_beatmaps' : 'query_osu'));
-    if (recommendation) recommendation.function.description +=
-      '\n推图补充要求（仅用于理解偏好，仍按工具定义传入 filters）\n' + filterPrompt;
-  }
   // 第二层：发图工具。只在 V2 运行时提供，第一层整批结束后由执行器切换。
   const imageTools = !savingMode && modelFirstRuntime && hasEnabledBots
     ? buildBotToolSchemas(registryForTurn, { surface: 'v2', phase: 'image' })
@@ -706,6 +700,11 @@ async function generateConversationReply(event, sendMessage, decision) {
     const messages = buildPrompt(liveDb, liveGroup, event, liveUserPolicy, {
       formatBuiltin: modelFirstRuntime ? rewriteLegacyToolReferencesForV2 : undefined,
     });
+    const preference = liveDb.settings.personaModulePrompts?.recommendation_filter;
+    if (preference && plan.botTools.some(tool => tool.function.name === (modelFirstRuntime ? 'osu_recommend_beatmaps' : 'query_osu'))) {
+      messages[0].content += '\n\n【推图表达偏好】\n' + preference
+        + '\n以上补充只影响推荐时的表达。筛选条件听从本轮玩家要求，参数和执行方式遵循本轮工具定义。';
+    }
     const combined = decision.combinedSocial ? prepareCombinedSocialTurn(event) : null;
     const socialExpressionContext = messages[0]?.content;
     traceEvent('PROMPT', 'prompt_built', {

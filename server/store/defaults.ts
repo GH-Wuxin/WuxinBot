@@ -4,6 +4,7 @@ import { DEFAULT_BOTS } from '../bots/registry.js';
 import { DEFAULT_KB_SETTINGS } from '../bot/knowledgeTypes.js';
 import { cacheUsageSummary, initializeOpenAIUsage, initializeUsageHistory } from '../usage.js';
 import { emptySocialState, normalizeSocialState } from '../bot/social/state.js';
+import { migratePersonaSettings } from '../bot/personaSettings.js';
 import { MAX_ADMIN_ACTIONS, MAX_COMMAND_LOGS, MAX_DECISIONS, MAX_MESSAGES, MAX_TOOL_LOGS, MAX_UNMET_LOGS } from './limits.js';
 
 // This is only the factory-default prompt used when data/db.json does not exist,
@@ -271,6 +272,7 @@ export function normalizeDb(db) {
     commandPermissions: mergedCommandPermissions
   }, settings.model || initialDb.settings.model);
   db.settings = recoverProviderProfiles(db.settings, db.configSnapshots || []);
+  migratePersonaSettings(db);
 
   db.groups ||= [];
   db.users ||= [];

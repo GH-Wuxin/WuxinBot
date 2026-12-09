@@ -221,7 +221,7 @@ test('wire prompts preserve the authored supplement in both modes, with or witho
   assert.ok(buildPippiPrompt({ scene:'activity', promptSections:{coreIdentity:core} }).includes(core));
   for (const saving of [false,true]) for (const visionMode of ['on','off']) {
     updateDb(db => Object.assign(db.settings, {
-      visionMode, tokenSavingMode:saving, personalityPrompt:supplement, personaPromptSections:{sceneCasual:core},
+      visionMode, tokenSavingMode:saving, personalityPrompt:supplement, personaPromptSections:{sceneCasual:core,sharedVoice:'共用语气原文 query_osu'},
       personaModulePrompts: { conversation: moduleText, agent_tools: moduleText, conversation_saving: moduleText },
     }));
     respond = () => ({text:'收到。'});
@@ -233,7 +233,8 @@ test('wire prompts preserve the authored supplement in both modes, with or witho
     assert.equal(system.split(moduleText).length - 1, 1,
       JSON.stringify({ saving, visionMode, tail: system.slice(-100) }));
     assert.equal(system.includes(core), !saving, 'saving has its own scene and shares the global supplement');
-    if (!saving) assert.ok(system.includes('osu_recommend_beatmaps'), 'built-in tool names still adapt to V2');
+    assert.equal(system.split('共用语气原文 query_osu').length-1,1,'both modes preserve the exact voice once');
+    assert.ok(!system.includes('query_osu capability=recommend 获取真实候选'));
     assert.ok(system.includes(visionMode === 'on' ? '本轮没有直接附图' : '当前模型仅能读文字'));
   }
 });

@@ -117,7 +117,7 @@ export const CAPABILITY_CATALOG: readonly CapabilityDescriptor[] = [
   },
   {
     name: 'recommend',
-    description: '从同分段玩家的真实成绩推荐谱面。直接把对话里的限制传入 filters，区分硬性要求和偏好。无匹配时说明原因，未经同意不要去掉限制重试。',
+    description: '推图时先调用此工具，从同分段玩家的真实成绩中找候选。把玩家条件传入 filters，区分硬性要求和偏好。时长用秒，BPM、AR、星数和时长按应用 Mod 后的值筛选。需要时先澄清条件。只从实际结果推荐 1 至 3 张，说明筛选条件和推荐依据。失败或无匹配时说明原因，未经同意不要放宽条件或另编谱面。',
     callable: true,
     sideEffects: 'readonly',
     rollout: 'all',

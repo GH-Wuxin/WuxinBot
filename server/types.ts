@@ -394,6 +394,7 @@ export interface GroupProfile {
 }
 
 export interface Db {
+  personaArchive?: import('./bot/personaSettings.js').ArchivedPersona[];
   socialV2: SocialState;
   ownerDirectives: OwnerDirective[];
   settings: DbSettings;

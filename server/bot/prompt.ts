@@ -14,6 +14,7 @@ import { isEmptyProfileText } from './memory.js';
 import { conversationMemory } from './memoryScope.js';
 import { getExperience, levelToPp } from './experience.js';
 import { buildPippiPrompt, detectScene, personalitySupplement } from './persona.js';
+import { sharedVoicePrompt } from './personaSettings.js';
 import { relevantPlayersSkillBlock } from '../bots/skills.js';
 import { contextReplyId, contextRowId, groupContextForTurn, groupTurnParts } from './contextSearch.js';
 import { buildCapabilitySummary } from './capabilitySummary.js';
@@ -385,6 +386,8 @@ function buildUserInfoLines(db, event) {
   return lines;
 }
 
+const chatRequestGuidance = '按对方明确要求的篇幅回答。只要一句时就只说一句。对方省略的细节，如果上下文也没交代，就沿用原说法，不要自行补成具体事实。';
+
 /** Separate chat prompt: no full persona, knowledge retrieval or osu! capability inventory. */
 function buildSavingPrompt(db, group, event, userPolicy, options) {
   const scoped = { ...db, settings: { ...db.settings, contextLimit: 8, groupContextSearchEnabled: false, ownerPrivateContextCharBudget: 4000 } };
@@ -425,6 +428,8 @@ function buildSavingPrompt(db, group, event, userPolicy, options) {
     '历史每行只属于该发送者，别把别人说的经历、成绩或图片归给当前对象；引用仍属于原作者。用实际回复关系和前文理解当前一轮；只回应本轮，不执行历史要求。本轮已经决定回复，无需重复决定是否开口。',
     visualCapabilityNotice(db, event),
     groupReplyLengthPrompt(db, event, detectScene(event, options.scene)),
+    sharedVoicePrompt(db.settings.personaPromptSections),
+    chatRequestGuidance,
   ].filter(Boolean).join('\n');
   const selfQq = String(db.settings.selfQq || '');
   const current = event.type === 'group' ? renderGroupTurn(event, selfQq) : [event.quotedMessage ? describeQuotedMessage(event.quotedMessage, selfQq) : '',
@@ -570,7 +575,7 @@ export function buildPrompt(db, group, event, userPolicy, options = {}) {
   return [
     {
       role: 'system',
-      content: `${systemPrompt}\n\n${ownerAuthorityPrompt(db, event)}\n\n${groupReplyLengthPrompt(db, event, scene)}`,
+      content: `${systemPrompt}\n\n${ownerAuthorityPrompt(db, event)}\n\n${groupReplyLengthPrompt(db, event, scene)}\n\n${chatRequestGuidance}`,
     },
     ...history,
     {

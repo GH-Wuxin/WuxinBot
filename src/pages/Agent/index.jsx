@@ -251,7 +251,7 @@ function Sandbox({db,replay}){
 }
 
 export function AgentPage({db,initial={},onNavigate}){
-  const [tab,setTab]=useState('runs'),[replay,start]=useState(null),[version,bump]=useState(0);
+  const [tab,setTab]=useState(initial.tab==='tools'?'tools':'runs'),[replay,start]=useState(null),[version,bump]=useState(0);
   return <div className="pc">
     <div className="pc-heading"><div><h1>Agent</h1><p>从一条消息查看判断、工具调用和实际送达情况。</p></div><RuntimeBadges settings={db.settings}/></div>
     <Tabs items={[[ 'runs','运行记录',Activity],['sandbox','对话沙盒',FlaskConical],['tools','功能与工具',Boxes]]} value={tab} onChange={setTab}/>

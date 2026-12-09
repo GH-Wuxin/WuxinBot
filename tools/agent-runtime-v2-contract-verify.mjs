@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
+import { buildPippiPrompt } from '../server/bot/persona.ts';
 import {
   agentRuntimeModeFor,
   buildV2OsuAgentToolSchemas,
@@ -313,10 +313,11 @@ assert.equal(deduplicated.text, '使用第一次查询结果回答。', 'model c
 assert.equal(duplicateSkipEnvelope.status, 'error', 'duplicate suppression remains inside the structured protocol');
 assert.equal(duplicateSkipEnvelope.error, 'DUPLICATE_TOOL_CALL_SKIPPED', 'duplicate envelope carries a machine-readable reason');
 
-const personaSource = fs.readFileSync(new URL('../server/bot/persona.ts', import.meta.url), 'utf8');
-const rewrittenPersona = rewriteLegacyToolReferencesForV2(personaSource);
-assert.ok(personaSource.includes('query_osu'), 'legacy persona baseline remains intact for rollback and snapshot tests');
-assert.ok(!rewrittenPersona.includes('query_osu'), 'V2 request boundary removes the hidden mega-tool name');
-assert.ok(!rewrittenPersona.includes('capability='), 'V2 request boundary removes legacy multiplexing selectors');
+const persona = buildPippiPrompt({scene:'casual'});
+assert.ok(!persona.includes('query_osu') && !persona.includes('capability=recommend'),
+  'personality must not advertise a tool surface');
+assert.equal(rewriteLegacyToolReferencesForV2('query_osu capability=recommend'),'osu_recommend_beatmaps');
+assert.ok(legacyTools.some(t=>t.function.name==='query_osu' && t.function.description.includes('filters')));
+assert.ok(v2Tools.some(t=>t.function.name==='osu_recommend_beatmaps' && t.function.description.includes('filters')));
 
 console.log(`PASS: Agent Runtime V2 contracts (${schemas.length} precise osu! tools + continuous multi-tool loop)`);

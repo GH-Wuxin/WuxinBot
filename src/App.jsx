@@ -127,7 +127,7 @@ export function App() {
     {tab === 'agent' && <AgentPage key={db.settings.selfQq} db={db} initial={selection} onNavigate={navigate} saveSettings={saveSettings} />}
     {tab === 'osu' && <OsuPage db={db} refreshState={refresh} />}
     {tab === 'members' && <MembersPage db={db} refreshState={refresh} />}
-    {tab === 'persona' && <PersonaPage db={db} saveSettings={saveSettings} />}
+    {tab === 'persona' && <PersonaPage db={db} saveSettings={saveSettings} onNavigate={navigate} />}
     {tab === 'memory' && <MemoryPage db={db} initial={selection} saveSettings={saveSettings} refreshState={refresh} />}
     {tab === 'relationships' && <RelationshipsPage db={db} refreshState={refresh} />}
     {tab === 'pippi' && <PippiPage key={db.settings.selfQq} db={db} initial={selection} onNavigate={navigate} />}

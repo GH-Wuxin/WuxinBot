@@ -45,7 +45,7 @@ import { listRequestTraces, subscribeRequestTraces } from './requestTrace.js';
 import { validateStickerCatalog } from './bot/stickers/index.js';
 import { mountStickerRoutes } from './api/stickerRoutes.js';
 import { mountOsuRoutes } from './api/osuRoutes.js';
-import { getPippiPromptSectionCatalog } from './bot/persona.js';
+import { getPippiPromptSectionCatalog, programPersonaSections } from './bot/persona.js';
 import { getPersonaStudioCatalog, listPromptCalls, clearPromptCalls } from './promptStudio.js';
 import {
   getCodexAccountStatus,
@@ -480,11 +480,20 @@ mountStickerRoutes(app);
 
 
 app.get('/api/persona/studio', (_req, res) => {
-  const settings = readDb().settings;
+  const db = readDb(), settings = db.settings;
+  res.set('Cache-Control','no-store');
   res.json(ok({
     modules: getPersonaStudioCatalog(settings),
     sections: getPippiPromptSectionCatalog(settings.personaPromptSections || {}),
+    programSections: programPersonaSections,
+    archived: db.personaArchive?.length || 0,
   }));
+});
+
+app.get('/api/persona/archive', (req, res) => {
+  res.set('Cache-Control','no-store');
+  if (!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')) return res.sendStatus(403);
+  res.json(ok({items:readDb().personaArchive || []}));
 });
 
 app.get('/api/persona/prompt-calls', (req, res) => {

@@ -10,7 +10,28 @@ const navRowStyle = (active) => ({
   padding: '9px 10px',
 });
 
-export function PersonaPage({ db, saveSettings }) {
+function PreviousPersona({count}) {
+  const [items,setItems]=useState(null);
+  const [error,setError]=useState('');
+  const labels={coreIdentity:'旧版完整人格核心',osuKnowledge:'旧版 osu! 知识',factBoundaries:'旧版事实边界'};
+  if(!count)return null;
+  async function open(){
+    setError('');
+    if(items){setItems(null);return}
+    try{setItems((await api('/api/persona/archive')).items)}
+    catch(err){setError(err.message)}
+  }
+  return <div className="card">
+    <div className="card-head"><span className="card-title">迁移前的原文</span>
+      <button className="btn btn-sm btn-ghost" onClick={open}>{items?'收起原文':'查看原文'}</button></div>
+    <p className="note">本机保留了 {count} 份旧设置，仅供核对。旧版工具段落里的个人偏好可以复制到相应的表达设置。</p>
+    {error&&<p role="alert">{error}</p>}
+    {items?.map((item,i)=><details key={i}><summary>{labels[item.field]||item.field}</summary>
+      <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{item.content}</pre></details>)}
+  </div>;
+}
+
+export function PersonaPage({ db, saveSettings, onNavigate }) {
   const settings = db?.settings || {};
   const [draft, setDraft] = useState(() => ({
     botNames: settings.botNames || '',
@@ -25,7 +46,7 @@ export function PersonaPage({ db, saveSettings }) {
   const [calls, setCalls] = useState([]);
   const [traces, setTraces] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [selected, setSelected] = useState({ type: 'section', id: 'coreIdentity' });
+  const [selected, setSelected] = useState({ type: 'section', id: 'sharedVoice' });
   const [selectedCallId, setSelectedCallId] = useState('');
 
   useEffect(() => {
@@ -46,7 +67,8 @@ export function PersonaPage({ db, saveSettings }) {
       // Authenticate once before parallel reads; concurrent 401s race the
       // shared admin-password prompt in the API helper.
       studioData = await api('/api/persona/studio', { timeoutMs: 10000 });
-      setCatalog({ modules: studioData.modules || [], sections: studioData.sections || [] });
+      setCatalog({ modules: studioData.modules || [], sections: studioData.sections || [],
+        programSections: studioData.programSections || [], archived: studioData.archived || 0 });
     } catch (studioError) {
       setError(studioError?.message || '人格目录加载失败');
       setLoading(false);
@@ -114,13 +136,16 @@ export function PersonaPage({ db, saveSettings }) {
     updateDraft({ personaModulePrompts: next });
   };
 
-  const activeTitle = activeSection?.title || activeModule?.name || (selected.type === 'global' ? '全局设置' : '人格注入');
-  const eyebrow = activeSection ? 'PERSONA LAYER' : activeModule ? 'LLM MODULE' : 'GLOBAL CONFIGURATION';
+  const program = selected.type === 'program';
+  const shared = activeSection?.id === 'sharedVoice';
+  const activeTitle = activeSection?.title || activeModule?.name || (program ? '工具与事实规则' : '全局设置');
+  const eyebrow = program ? '随程序更新' : shared || selected.type==='global' ? '普通和节能模式共用'
+    : activeModule ? '模块补充' : '按场景使用';
   const sectionOverridden = activeSection && Object.prototype.hasOwnProperty.call(draft.personaPromptSections, activeSection.id);
 
   return <>
     <div className="page-head">
-      <div><h1>人设</h1><p>按实际调用模块查看人格是如何注入的。</p></div>
+      <div><h1>人设</h1><p>在这里调整 Pippi 的性格和说话习惯。工具说明随程序更新。</p></div>
       <div style={{ display: 'flex', gap: 8 }}>
         <button type="button" className="btn btn-ghost" disabled={loading} onClick={() => void refreshStudio()}>{loading ? '刷新中…' : '刷新调用记录'}</button>
         <button type="button" className="btn btn-primary" disabled={!dirty || saving} onClick={save}>{saving ? '保存中…' : '保存更改'}</button>
@@ -140,6 +165,8 @@ export function PersonaPage({ db, saveSettings }) {
               {Object.prototype.hasOwnProperty.call(draft.personaPromptSections, item.id) && <div className="row-sub">已自定义</div>}
             </div>;
           })}
+          <button type="button" className="btn btn-ghost" style={{...navRowStyle(program),width:'100%',justifyContent:'flex-start'}}
+            onClick={()=>setSelected({type:'program',id:'program'})}>工具与事实规则</button>
           <div style={{ margin: '12px 0 6px', color: 'var(--muted)', fontSize: 11, letterSpacing: '.08em' }}>全局设置</div>
           <div role="button" tabIndex={0} style={navRowStyle(selected.type === 'global')} onClick={() => setSelected({ type: 'global', id: 'global' })}>
             <div className="row-title" style={{ fontSize: 13 }}>全局补充与名称</div>
@@ -158,26 +185,40 @@ export function PersonaPage({ db, saveSettings }) {
       <div className="stack">
         <div className="card">
           <div className="card-head"><span className="card-title">{activeTitle}</span><span className="chip">{eyebrow}</span></div>
-          <div className="note">{activeSection?.description || activeModule?.description || '机器人名称与跨模块人格补充。'}</div>
+          <div className="note">{activeSection?.description || activeModule?.description || (program
+            ? '推图条件、PP 计算和成绩查询的参数来自本轮开放的工具。修改人格不会替换这些说明。下方是程序提供的知识和事实规则。'
+            : '机器人名称与跨场景人格补充。')}</div>
           {activeModule && <div className="kv"><span>注入方式</span><b style={{ fontWeight: 500, textAlign: 'right' }}>{activeModule.injectionMethod}</b></div>}
           {activeModule && <div className="kv"><span>人格注入</span><b>{activeModule.usesPippi ? '注入 Pippi 人格' : '独立任务提示'}</b></div>}
           {activeModule?.toolsPossible && <div className="kv"><span>工具</span><b>可能使用工具</b></div>}
-          {activeSection && <div className="kv"><span>生效范围</span><b style={{ fontWeight: 500, textAlign: 'right' }}>{activeSection.id === 'communityBanter' ? '仅在日常聊天场景中注入' : activeSection.id.startsWith('scene') ? '仅在对应场景被选择时注入' : 'Pippi 人格链路的共享层；未自定义时使用代码内置版本'}</b></div>}
+          {activeSection&&<div className="kv"><span>当前来源</span><b>{sectionOverridden?'本机自定义':'程序内置'}</b></div>}
+          {(program||shared||activeSection?.id==='coreIdentity')&&<div style={{marginTop:12}}>
+            {program?<><button className="btn btn-ghost" disabled={dirty||!onNavigate} onClick={()=>onNavigate('agent',{tab:'tools'})}>在 Agent 查看工具和参数</button>
+              {dirty&&<span className="note"> 请先保存当前修改。</span>}</>
+              :<button className="btn btn-sm btn-ghost" onClick={()=>setSelected({type:'program',id:'program'})}>查看工具与事实规则</button>}
+          </div>}
         </div>
 
+        {program&&catalog.programSections?.map(item=><div className="card" key={item.id}>
+          <details><summary>{item.title} · 只读</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{item.content}</pre></details>
+        </div>)}
+
         {activeSection && <div className="card">
-          <div className="card-head"><span className="card-title">人格层内容</span>{sectionOverridden && <button type="button" className="btn btn-sm btn-ghost" onClick={() => resetSection(activeSection.id)}>恢复内置版本</button>}</div>
+          <div className="card-head"><span className="card-title">{shared?'说话习惯':'人格内容'}</span>{sectionOverridden && <button type="button" className="btn btn-sm btn-ghost" onClick={() => resetSection(activeSection.id)}>恢复内置版本</button>}</div>
           <div className="field">
-            <label>Prompt 内容</label>
+            <label htmlFor="persona-section-text">{activeSection.title}</label>
             <textarea
-              rows="16"
+              id="persona-section-text"
+              rows={shared?6:16}
               spellCheck={false}
               value={sectionOverridden ? draft.personaPromptSections[activeSection.id] : activeSection.defaultContent}
               onChange={(event) => editSection(activeSection.id, event.target.value)}
             />
           </div>
-          <div className="note">没有覆盖的层会直接使用代码内置文本。保存后新发起的模型请求生效，已开始的请求不变。</div>
+          <div className="note">保存后从下一次请求生效。恢复内置版本只影响当前这一项。</div>
         </div>}
+
+        {(program||shared||activeSection?.id==='coreIdentity')&&<PreviousPersona count={catalog.archived}/>}
 
         {activeModule && <div className="card">
           <div className="card-head"><span className="card-title">{activeModule.editableLabel}</span>{String(draft.personaModulePrompts[activeModule.id] || '').trim() && <button type="button" className="btn btn-sm btn-ghost" onClick={() => resetModule(activeModule.id)}>清除补充</button>}</div>

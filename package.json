@@ -39,7 +39,7 @@
     "sticker:gray:observer:verify": "node tools/sticker-gray-observer-verify.mjs",
     "sticker:participation:verify": "node --import tsx tools/llm-gate-verify.mjs",
     "prompt:snapshot:verify": "node --import tsx --test tools/prompt-snapshot-verify.mjs",
-    "persona:verify": "node --import tsx tools/persona-studio-verify.mjs && node --import tsx tools/scene-routing-verify.mjs && node --import tsx tools/social-tone-verify.mjs",
+    "persona:verify": "node --import tsx tools/persona-studio-verify.mjs && node --import tsx --test tools/persona-settings-verify.mjs && node --import tsx tools/scene-routing-verify.mjs && node --import tsx tools/social-tone-verify.mjs",
     "console:verify": "node --import tsx tools/console-osu-verify.mjs",
     "usage:verify": "node --import tsx tools/usage-totals-verify.mjs && node --import tsx tools/health-accounting-verify.mjs && node --import tsx tools/usage-periods-verify.mjs && node --import tsx tools/usage-dashboard-verify.mjs",
     "codex:verify": "node --import tsx tools/codex-app-server-verify.mjs && node --import tsx tools/codex-executable-verify.mjs",

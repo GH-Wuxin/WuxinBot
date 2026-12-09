@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { activeModelName } from './modelConfig.js';
 import { isLlmEnabled, setLlmExecutionEnabled } from './llmPolicy.js';
 import { isolateObservations, notifyObservationPolicy } from './bot/observationPolicy.js';
+import { migratePersonaSettings } from './bot/personaSettings.js';
 import { inSandbox } from './sandboxPolicy.js';
 import { workerData } from 'node:worker_threads';
 import { desktopMemory as publicMemory, revokeUnavailableProfiles } from './bot/memoryScope.js';
@@ -1102,6 +1103,7 @@ export function updateDb(mutator) {
     let result;
     try {
       result = mutator(trackedDb);
+      if (dirtyKeys.has('settings')) migratePersonaSettings(trackedDb);
       if (access.changed) {
         if (previousAccount !== db.settings.selfQq) {
           alignSocialAccount(trackedDb, new Set(oldMessages.slice(0,oldLength).map(row=>row.id)));
@@ -1227,5 +1229,6 @@ export function restoreConfigSnapshot(db, index) {
   const snapshots = db.configSnapshots || [];
   if (index < 0 || index >= snapshots.length) return false;
   db.settings = { ...db.settings, ...snapshots[index].settings };
+  migratePersonaSettings(db);
   return true;
 }

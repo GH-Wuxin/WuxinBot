@@ -12,10 +12,10 @@ export interface PromptStudioModule {
 }
 
 const MODULES: PromptStudioModule[] = [
-  { id: 'conversation_saving', name: '节能对话', description: '短句聊天与表情选择，不提供 osu!、联网或机器人调用工具。', injectionMethod: '使用独立精简人格，保留跨场景人格补充和有限的当前对象记忆与历史。表情由最终回复 JSON 选择。', usesPippi: true, toolsPossible: false, editableLabel: '节能对话补充' },
+  { id: 'conversation_saving', name: '节能对话', description: '短句聊天与表情选择，不提供 osu!、联网或机器人调用工具。', injectionMethod: '使用精简人格、共用语气、跨场景人格补充及少量当前对象记忆和历史。表情由最终回复 JSON 选择。', usesPippi: true, toolsPossible: false, editableLabel: '节能对话补充' },
   { id: 'social_gate', name: '节能接话门控', description: '只判断当下是否接话，不更新关系和情绪。', injectionMethod: '简短规则与有限上下文；无完整画像和经历。', usesPippi: false, toolsPossible: false, editableLabel: '节能门控补充' },
   { id: 'pippi_activity', name: '自主阅读与近况', description: '在有限预算内选择资料、形成经历和判断自主分享时机。', injectionMethod: '与聊天共用 Pippi 核心的精简视图 + 实际来源 + 近况；不带全量群聊和人物档案。', usesPippi: true, toolsPossible: true, editableLabel: '自主活动表达补充' },
-  { id: 'conversation', name: '群聊与私聊', description: '普通对话、上下文回复与最终回答。', injectionMethod: 'Pippi 完整人格 + 当前场景规则 + 全局补充；Agent 在需要时追加工具定义。', usesPippi: true, toolsPossible: true, editableLabel: '对话人格补充' },
+  { id: 'conversation', name: '群聊与私聊', description: '普通对话、上下文回复与最终回答。', injectionMethod: '使用人格核心、共用语气、场景设置和全局补充。Agent 按当前权限提供工具定义。', usesPippi: true, toolsPossible: true, editableLabel: '对话人格补充' },
   { id: 'agent_tools', name: '工具规划与结果整合', description: 'Agent 工具选择、必需工具引导与工具结果后的回答合成。', injectionMethod: 'Agent 专用任务提示；工具 schema 随本轮能力按需注入，不默认注入 Pippi 核心人格。', usesPippi: false, toolsPossible: true, editableLabel: '工具流程人格补充' },
   { id: 'osu_sections', name: 'osu! 区块短评', description: '生成或重写玩家报告中的指定区块。', injectionMethod: 'Pippi 精简分析人格 + 当前区块写作要求；程序继续执行 JSON 与事实校验。', usesPippi: true, toolsPossible: false, editableLabel: '区块短评人格补充' },
   { id: 'osu_conclusion', name: 'osu! 分析结论', description: '生成或重写玩家报告结论。', injectionMethod: 'Pippi 精简分析人格 + 结论写作要求；程序继续执行报告校验。', usesPippi: true, toolsPossible: false, editableLabel: '分析结论人格补充' },
@@ -29,7 +29,7 @@ const MODULES: PromptStudioModule[] = [
   { id: 'reply_gate', name: 'LLM 回复门控', description: '判断当前消息是否适合回复。', injectionMethod: '短格式判定提示；程序按约定解析结果。', usesPippi: false, toolsPossible: false, editableLabel: '回复门控人格补充' },
   { id: 'moderation', name: '内容审核', description: '成员提交的称呼和交互风格经模型明确通过后生效。审核失败时保留原设置，需重新提交。', injectionMethod: '只向审核模型提供审核要求、字段和待审内容。审核调用不保存提示词快照。', usesPippi: false, toolsPossible: false, editableLabel: '内容审核人格补充' },
   { id: 'reply_rewrite', name: '回复改写', description: '对已生成的回复进行风格改写。', injectionMethod: '改写专用提示；保留原回复事实和意图。', usesPippi: false, toolsPossible: false, editableLabel: '回复改写人格补充' },
-  { id: 'recommendation_filter', name: '推荐条件解析', description: 'Pippi 调用推图工具时直接填写筛选参数。', injectionMethod: '随推图工具说明提供，参数格式以工具定义为准。', usesPippi: true, toolsPossible: true, editableLabel: '推荐筛选人格补充' },
+  { id: 'recommendation_filter', name: '推图表达偏好', description: '写下你希望 Pippi 怎样介绍推荐理由。工具参数随程序更新。', injectionMethod: '开放推图工具时作为表达偏好单独提供，不改变工具定义。', usesPippi: true, toolsPossible: true, editableLabel: '推图表达偏好' },
   { id: 'level_up', name: '升级短语', description: '生成简短升级提示语。', injectionMethod: '短文本生成提示；失败时使用程序内置回退。', usesPippi: false, toolsPossible: false, editableLabel: '升级短语人格补充' },
   { id: 'general', name: '其他 / 未分类', description: '尚未映射到专用目录的 LLM 请求。', injectionMethod: '沿用调用方提供的原始消息；可追加本模块人格补充。', usesPippi: false, toolsPossible: true, editableLabel: '其他模块人格补充' },
 ];
