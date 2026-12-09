@@ -7,6 +7,7 @@ import './styles/runtime.css';
 import './styles/prototype.css';
 import './styles/overrides.css';
 import './pages/Dashboard/usage.css';
+import './styles/qq-account.css';
 import { AppShell } from './components/layout/AppShell.jsx';
 import { QQAccountProvider } from './components/QQAccount.jsx';
 import { DashboardPage } from './pages/Dashboard/index.jsx';

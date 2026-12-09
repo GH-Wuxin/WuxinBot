@@ -4,7 +4,6 @@ import { QRCodeSVG } from 'qrcode.react';
 import { api } from '../lib/api.js';
 import { qqStatus, oneBotOnline } from '../lib/qqStatus.js';
 import { Avatar, userAvatarUrl } from './Avatar.jsx';
-import '../styles/qq-account.css';
 
 const QQContext = createContext(null);
 export const useQQ = () => useContext(QQContext);

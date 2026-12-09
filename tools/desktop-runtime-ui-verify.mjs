@@ -28,6 +28,7 @@ async function openRuntimePage(t) {
       import './src/styles/runtime.css';
       import './src/styles/prototype.css';
       import './src/styles/overrides.css';
+      import './src/styles/qq-account.css';
       const content = window.testShell
         ? <AppShell page="overview" db={{ settings: { selfQq: '11111' } }} />
         : <RuntimePage standalone />;
