@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
-import { usePollingResource } from '../../app/polling.js';
+import { useHealth } from '../../app/health.js';
 import { visibleMessage } from '../../lib/consoleMessages.js';
-import { groupSettings } from '../../lib/groupSettings.js';
-import { api } from '../../lib/api.js';
+import { updateGroupSettings } from '../../lib/groupSettings.js';
 import { Avatar, groupAvatarUrl, userAvatarUrl } from '../../components/Avatar.jsx';
 import { useQQOnline } from '../../components/QQAccount.jsx';
 import { RefreshButton } from '../../components/ui/RefreshButton.jsx';
@@ -30,7 +29,7 @@ export function DashboardPage({ db, oneBot, saveSettings, refreshState, onNaviga
     catch (error) { setActionError(error.message); }
     finally { setSavingEnergy(false); }
   };
-  const health = usePollingResource(() => api('/api/health'), 5000);
+  const health = useHealth(5000);
   const settings = db.settings || {};
   const paused = Boolean(settings.globalPaused);
   const model = settings.effectiveModel || settings.model || '未设置';
@@ -180,7 +179,7 @@ export function DashboardPage({ db, oneBot, saveSettings, refreshState, onNaviga
               <div className="row-sub">{group.groupId} · {modeLabel(group.mode)}</div>
             </div>
             <span className={'chip' + (group.enabled ? ' chip--mint' : '')}>{group.enabled ? '启用' : '停用'}</span>
-            <button type="button" className={'switch' + (group.enabled ? ' is-on' : '')} aria-label={(group.name || group.groupId) + ' 启用状态'} onClick={() => api('/api/groups', { method: 'POST', body: groupSettings(group, { enabled: !group.enabled }) }).then(refreshState).catch(error => setActionError(error.message))} />
+            <button type="button" className={'switch' + (group.enabled ? ' is-on' : '')} aria-label={(group.name || group.groupId) + ' 启用状态'} onClick={() => updateGroupSettings(group, { enabled: !group.enabled }).then(refreshState).catch(error => setActionError(error.message))} />
           </div>)}
           {!groups.length && <div className="note">还没有配置群聊。</div>}
         </div>

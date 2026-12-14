@@ -99,7 +99,7 @@
     margin-top: 10px;
     min-height: 46px;
   }
-  .sidefoot .demo,.sidefoot .themes span:not(.glide) { display: none; }
+  .sidefoot .themes span:not(.glide) { display: none; }
   .sidefoot .navrow { flex: 1; gap: 8px; height: 35px; padding: 0 10px; }
   .sidefoot .themes { margin: 0; padding: 3px; }
   .sidefoot .themes button { width: 26px; height: 26px; }
@@ -134,9 +134,6 @@
     font-size: 13px;
   }
   .directPaths button:hover { background: var(--accent); color: var(--panel); }
-  @media (max-width:1279px) {
-
-  }
   @media (min-width:1220px) {
     dialog.drawer.wide:has(.catalogue) { width: min(1040px,85vw); max-width: 90vw; }
     .catalogue { grid-template-columns: repeat(3,1fr); }

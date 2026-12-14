@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Activity, Bot, Boxes, ChevronRight, FlaskConical, ImagePlus, RefreshCw, RotateCcw, Send, Square, X } from 'lucide-react';
+import { useResource, useAgentRuns, useAgentRun } from '../../app/resources.js';
 import { api } from '../../lib/api.js';
-import { Button, Panel, Tabs, Tag, Stat, Empty, ErrorNote, Detail, Pager, Room, PeopleInput, RuntimeBadges, useResource, time, ms, count, origins, outcome, modes, stages, actions, eventTitle } from './shared.jsx';
+import { Button, Panel, Tabs, Tag, Stat, Empty, ErrorNote, Detail, Pager, Room, PeopleInput, RuntimeBadges, time, ms, count, origins, outcome, modes, stages, actions, eventTitle } from './shared.jsx';
 
 const status={active:'处理中',sent:'已送达',partial:'部分送达',silent:'未回复',failed:'失败',completed:'已完成',history:'历史记录',unconfirmed:'待核对'};
 const tones={active:'accent',sent:'ok',failed:'warn',available:'ok',disabled:'muted',automatic:'accent',needs_permission:'warn'};
@@ -63,9 +64,9 @@ function Runs({db,initial,replay}){
   const [userId,member]=useState(initial.userId||''),[error,fail]=useState('');
   const [groupId,group]=useState(initial.groupId||''),[q,search]=useState(''),[filter,select]=useState(''),[offset,move]=useState(0);
   const [id,choose]=useState(initial.requestId||'');
-  const list=useResource('/api/agent/runs?'+new URLSearchParams({groupId,userId,q,status:filter,offset}),5000);
+  const list=useAgentRuns({groupId,userId,q,status:filter,offset});
   const active=id||list.data?.items?.[0]?.id;
-  const detail=useResource(active?'/api/agent/runs?id='+encodeURIComponent(active):'',4000);
+  const detail=useAgentRun(active);
   const run=detail.data;
   const reset=()=>{move(0);choose('')};
   return <>

@@ -37,7 +37,7 @@ const server = http.createServer(async (req, res) => {
       total: deleted ? 0 : 1, experiences: deleted ? [] : [experience], activity: { dailyTokens: 30000, tokens: 1500, unknownTokens: 200, wakes: 1, maxWakes: 3, logs: [] } });
   }
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.end('<!doctype html><html><meta charset="utf-8"><link rel="stylesheet" href="/stdin.css"><div id="root" class="console-v2" style="padding:24px"></div><script src="/stdin.js"></script></html>');
+  res.end('<!doctype html><html><meta charset="utf-8"><link rel="stylesheet" href="/stdin.css"><div id="root" style="padding:24px"></div><script src="/stdin.js"></script></html>');
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 let browser;

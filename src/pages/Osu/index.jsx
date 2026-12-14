@@ -1,7 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, ExternalLink, RefreshCw, Search, Trash2, UserRound, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { useOsuStatus } from '../../app/resources.js';
 import { api } from '../../lib/api.js';
-import { Button, Card, ConfirmDialog, EmptyState, ErrorState, IconButton, InlineHelp, Input, MetricCard, Pill, SectionHeader, SegmentedControl, StatusBadge } from '../../components/ui/index.jsx';
+import { ConfirmDialog } from '../../components/ui/index.jsx';
 import { Avatar, userAvatarUrl } from '../../components/Avatar.jsx';
 import { RefreshButton } from '../../components/ui/RefreshButton.jsx';
 
@@ -21,8 +21,7 @@ function scoreLine(row) {
 }
 
 export function OsuPage({ initial = {}, db, refreshState }) {
-  const [status, setStatus] = useState(null);
-  const [loadError, setLoadError] = useState('');
+  const { data: status, error: loadError, refresh: load } = useOsuStatus();
   const [pending, setPending] = useState('');
   const [operationError, setOperationError] = useState('');
   const [qq, setQq] = useState('');
@@ -30,24 +29,6 @@ export function OsuPage({ initial = {}, db, refreshState }) {
   const [searchText, setSearchText] = useState('');
   const [drawer, setDrawer] = useState(initial.playerId ? { osuId: initial.playerId, username: initial.username } : null);
   const [unbind, setUnbind] = useState(null);
-  const statusInFlight = useRef(false);
-
-  const load = async () => {
-    if (statusInFlight.current) return;
-    statusInFlight.current = true;
-    try {
-      const nextStatus = await api('/api/osu/status', { timeoutMs: 10000 });
-      setStatus(nextStatus); setLoadError('');
-    } catch (error) { setLoadError(error?.message || String(error)); }
-    finally { statusInFlight.current = false; }
-  };
-
-  useEffect(() => {
-    load();
-    const timer = setInterval(load, 10000);
-    return () => clearInterval(timer);
-  }, []);
-
   const run = async (key, task) => {
     setPending(key); setOperationError('');
     try { await task(); } catch (error) { setOperationError(error?.message || String(error)); }

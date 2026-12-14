@@ -1,6 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
-import { api } from '../../lib/api.js';
 import './console.css';
 
 export const time = v => v ? new Date(v).toLocaleString('zh-CN', {month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}) : '尚无记录';
@@ -11,28 +10,6 @@ export const origins = {reply:'聊天回复',tool:'工具结果',random_image:'�
 export const outcome = {confirmed_success:'已送达',confirmed_failure:'发送失败',pending:'等待回执',unknown:'未确认',accepted_unknown:'未确认'};
 export const actions = {pass:'略过',reply:'回答',react:'轻回应',wait:'等后续'};
 export const stages = {assessment:'参与判断',delivery:'发送结果',guard:'规则拦截',failure:'判断失败',wait:'等待',revalidation:'发送前复核'};
-export function useResource(url,interval=0,keep=false){
-  const [snapshot,set]=useState({}),[revision,bump]=useState(0);
-  useEffect(()=>{
-    if(!url)return;
-    const controller=new AbortController();
-    let timer;
-    const load=async()=>{
-      try {
-        const data=await api(url,{signal:controller.signal,timeoutMs:18000});
-        if(!controller.signal.aborted)set({url,data});
-      } catch(err){
-        if(!controller.signal.aborted)set(old=>({url,data:keep||old.url===url?old.data:null,error:err.message}));
-      } finally {
-        if(interval&&!controller.signal.aborted)timer=setTimeout(tick,interval);
-      }
-    };
-    const tick=()=>{if(document.hidden)timer=setTimeout(tick,interval);else load();};
-    load();
-    return ()=>{clearTimeout(timer);controller.abort();};
-  },[url,revision,interval,keep]);
-  return {...(url&&(keep||snapshot.url===url)?snapshot:{}),refresh:()=>bump(n=>n+1)};
-}
 export function Tabs({items,value,onChange}){
   return <nav className="pc-tabs" aria-label="页面内容">{items.map(([id,label,Icon])=><button key={id} type="button" aria-pressed={value===id} onClick={()=>onChange(id)}>{Icon&&<Icon size={16}/>}{label}</button>)}</nav>;
 }

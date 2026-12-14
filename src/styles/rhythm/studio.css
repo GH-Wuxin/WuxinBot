@@ -4,7 +4,7 @@
   .studio .seg button { font-size: 13px; padding: 7px 15px; }
   .studio .seg button[aria-pressed=true] { color: var(--accent); }
   .studio .seg>.glide { background: var(--panel); box-shadow: 0 2px 4px #17101f14; }
-  .studio-top,.editor-title,.editfoot,.foot-actions,.chipline,.source-note,.layer,.reset-text {
+  .studio-top,.editor-title,.editfoot,.foot-actions,.source-note,.layer,.reset-text {
     display: flex;
     align-items: center;
     gap: 10px;
@@ -74,7 +74,6 @@
     font: 14px/1.9 "Segoe UI","Noto Sans SC","Microsoft YaHei UI",sans-serif;
     color: var(--text);
   }
-  .chipline { flex-wrap: wrap; gap: 7px; }
   @media (max-height:800px) {
     .studio { --room-height: calc(100dvh - 185px); gap: 13px; }
     .anchors button { padding: 4px 8px; }

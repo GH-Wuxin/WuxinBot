@@ -13,7 +13,7 @@ import { LogsPage } from '../src/pages/Logs/index.jsx';
 import { visibleMessage } from '../src/lib/consoleMessages.js';
 import { groupSettings } from '../src/lib/groupSettings.js';
 import { AppShell } from '../src/components/layout/AppShell.jsx';
-import { SegmentedControl, SettingRow, Select, Switch } from '../src/components/ui/index.jsx';
+import { Tabs, Toggle } from '../src/components/layout/controls.jsx';
 
 const point = { start: '2026-09-07T00:00:00Z', label: '08:00', promptTokens: 1000, completionTokens: 20, totalTokens: 1020, cachedTokens: 75, cacheMeasuredPromptTokens: 100, requests: 2 };
 const stats = { hourly24: [point], daily7: [point, { ...point, promptTokens: 100, totalTokens: 120 }], cacheMeasuredAll: { promptTokens: 1000, cachedTokens: 500, cacheWriteTokens: 10 } };
@@ -111,12 +111,12 @@ const logs = render(LogsPage, { db: { ...db, messages: [messages[0]] } });
 assert.match(logs, /hello/);
 assert.match(logs, /为何回复/);
 assert.match(render(LogsPage, { db: { ...db, messages: [], decisions: [] } }), /没有匹配的记录/);
-assert.match(render(SegmentedControl, { value: 'a', onChange: noop, options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }] }), /aria-pressed="true"/);
-assert.match(render(SettingRow, { title: '接口供应商', control: React.createElement(Select, { options: [] }) }), /aria-label="接口供应商"/);
-assert.match(render(SettingRow, { title: '自动降级', control: React.createElement(Switch, { checked: true, onChange: noop }) }), /aria-label="自动降级"/);
+assert.match(render(Tabs, { value: 'a', set: noop, options: [['a', 'A'], ['b', 'B']] }), /aria-pressed="true"/);
+assert.match(codexModels, /<label for="model-provider">接口供应商<\/label>\s*<select id="model-provider"/);
+assert.match(render(Toggle, { label: '自动降级', value: true, onChange: noop }), /aria-checked="true" aria-label="自动降级"/);
 console.log('PASS real React page rendering, preserved model sections, empty logs and accessible controls');
 
-const shell = render(AppShell, { page: 'overview', db, oneBot: {}, onNavigate: noop, onPauseToggle: noop, onStopAll: noop });
+const shell = render(AppShell, { page: 'overview', db, oneBot: {}, onNavigate: noop, onPauseToggle: noop });
 assert.doesNotMatch(shell, /always in rhythm|CONTROL ROOM|made for the community|osu-shell-footer/);
 assert.match(shell, /id="pauseBtn"[^>]*>暂停<\/button>/);
 assert.match(render(AppShell, { page: 'overview', db: { ...db, settings: { ...db.settings, globalPaused: true } }, oneBot: {}, onNavigate: noop, onPauseToggle: noop }), /id="pauseBtn"[^>]*>恢复<\/button>/);

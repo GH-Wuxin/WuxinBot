@@ -1,78 +1,101 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Square } from 'lucide-react';
+import { usePollingResource } from '../app/polling.js';
 import { api } from '../lib/api.js';
 
-function elapsedText(ms) {
-  const seconds = Math.max(0, Math.round(Number(ms || 0) / 1000));
-  if (seconds < 60) return seconds + ' 秒';
-  const minutes = Math.floor(seconds / 60);
-  return minutes + ' 分 ' + (seconds % 60) + ' 秒';
+async function loadProcesses(signal) {
+  const result = await api('/api/reply-processes', { signal, timeoutMs: 8000 });
+  // Count locally from the server's elapsed time, independent of clock skew.
+  return {
+    received: performance.now(),
+    rows: (result.processes || []).filter((row) => !row.aborted),
+  };
 }
 
-/**
- * 正在生成中的回复列表。每两秒拉一次，可以掐断其中任意一轮 ——
- * 掐断后这一轮不会再发任何东西（正文、贴纸、失败提示都不发）。
- * 空闲时不占版面（原型里没有这一块）。
- */
-export function ReplyProcesses() {
-  const [rows, setRows] = useState([]);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState('');
-  const [tick, setTick] = useState(0);
-  const mounted = useRef(true);
+function elapsedLabel(elapsed) {
+  const seconds = Math.floor(elapsed / 1000);
+  const minutes = Math.floor(seconds / 60);
+  return (minutes ? minutes + ' 分 ' : '') + (seconds % 60) + ' 秒';
+}
 
-  const refresh = useCallback(async () => {
-    try {
-      const data = await api('/api/reply-processes', { timeoutMs: 8000 });
-      if (!mounted.current) return;
-      setRows(Array.isArray(data?.processes) ? data.processes : []);
-      setError('');
-    } catch (cause) {
-      if (!mounted.current) return;
-      setError(cause?.message || String(cause));
-    }
-  }, []);
+export function ReplyProcesses({ groups = [] }) {
+  const { data, error, refresh } = usePollingResource(loadProcesses, 2000);
+  const pending = useRef(new Set());
+  const [stopping, setStopping] = useState([]);
+  const [problem, setProblem] = useState('');
+  const rows = data?.rows || [];
+  const running = rows.length > 0;
+  const [now, tick] = useState(() => performance.now());
 
   useEffect(() => {
-    mounted.current = true;
-    void refresh();
-    const poll = window.setInterval(() => void refresh(), 2000);
-    const clock = window.setInterval(() => setTick((value) => value + 1), 1000);
-    return () => {
-      mounted.current = false;
-      window.clearInterval(poll);
-      window.clearInterval(clock);
-    };
-  }, [refresh]);
+    if (!running) return;
+    const clock = setInterval(() => {
+      if (!document.hidden) tick(performance.now());
+    }, 1000);
+    return () => clearInterval(clock);
+  }, [running]);
 
-  const abort = async (row) => {
-    setBusy(row.id);
+  async function abort(id) {
+    if (pending.current.has(id)) return;
+    pending.current.add(id);
+    setStopping([...pending.current]);
+    setProblem('');
     try {
-      await api('/api/reply-processes/' + encodeURIComponent(row.id) + '/abort', { method: 'POST', timeoutMs: 8000 });
-      await refresh();
+      await api('/api/reply-processes/' + encodeURIComponent(id) + '/abort', {
+        method: 'POST',
+        timeoutMs: 8000,
+      });
     } catch (cause) {
-      setError(cause?.message || String(cause));
+      setProblem(cause.message || '中止失败');
     } finally {
-      setBusy('');
+      await refresh();
+      pending.current.delete(id);
+      setStopping([...pending.current]);
     }
-  };
+  }
 
-  const active = rows.filter((row) => !row.aborted);
-  if (!active.length) return null;
-
-  return <div className="card" style={{ marginBottom: 16 }}>
-    <div className="card-head">
-      <span className="card-title">正在回复</span>
-      <span className="muted" style={{ fontSize: 12 }}>{active.length} 轮进行中</span>
-    </div>
-    {error && <div className="note" style={{ color: 'var(--red)' }}>读取失败：{error}</div>}
-    <div className="rows">
-      {active.map((row) => <div className="row" key={row.id}>
-        <div className="row-main">
-          <div className="row-title">{row.nickname || row.userId || '未知'}</div>
-          <div className="row-sub">群 {row.groupId || '私聊'} · {row.stage} · {elapsedText(Number(row.elapsedMs) + (tick % 2) * 2000)}</div>
+  if (!rows.length && !error && !problem) return null;
+  return (
+    <section className="reply-queue" aria-label="正在回复">
+      <header>
+        <h2>正在回复</h2>
+        <small>中止只影响选中的一轮，已发出的消息会保留。</small>
+      </header>
+      {error && (
+        <div role="alert">
+          读取失败，{error} <button onClick={refresh}>重试</button>
         </div>
-        <button type="button" className="btn btn-sm" disabled={busy === row.id} onClick={() => abort(row)}>掐断</button>
-      </div>)}
-    </div>
-  </div>;
+      )}
+      {problem && (
+        <div role="alert">
+          {problem} <button onClick={() => setProblem('')}>关闭</button>
+        </div>
+      )}
+      {rows.map((row) => {
+        const group = groups.find((g) => String(g.groupId) === String(row.groupId));
+        const name = row.nickname || row.userId || '未知成员';
+        const room = !row.groupId || row.groupId === 'private' ? '私聊' : group?.name || '群 ' + row.groupId;
+        const busy = stopping.includes(row.id);
+        return (
+          <div className="reply-job" key={row.id}>
+            <div>
+              <b>{name}</b>
+              <small>{room}</small>
+            </div>
+            <span>{row.stage}</span>
+            <span>{elapsedLabel(Number(row.elapsedMs || 0) + Math.max(0, now - data.received))}</span>
+            <button
+              type="button"
+              title={'中止给' + name + '的本轮回复'}
+              disabled={busy}
+              onClick={() => abort(row.id)}
+            >
+              <Square size={12} />
+              {busy ? '中止中…' : '中止回复'}
+            </button>
+          </div>
+        );
+      })}
+    </section>
+  );
 }

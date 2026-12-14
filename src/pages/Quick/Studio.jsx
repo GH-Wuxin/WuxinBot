@@ -13,7 +13,8 @@ import {
   Loading,
 } from '../../components/layout/controls.jsx';
 import { api } from '../../lib/api.js';
-import { useResource } from '../Agent/shared.jsx';
+import { readPersonaCatalog } from '../../app/resources.js';
+import { usePollingResource } from '../../app/polling.js';
 
 const length = (s) => Array.from(s).length.toLocaleString('en-US');
 const groups = {
@@ -357,7 +358,7 @@ function Sheet({ data, tab, saved, selected, select, draft, setDraft }) {
 
 export function Studio() {
   const { db, go, draft, setDraft } = useConsole();
-  const resource = useResource('/api/persona/studio');
+  const resource = usePollingResource(readPersonaCatalog, 0);
   const [tab, changeTab] = useState('sections'),
     [sample, show] = useState(false);
   const [selected, select] = useState({ sections: 'coreIdentity', modules: 'conversation' });

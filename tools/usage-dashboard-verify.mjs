@@ -31,7 +31,7 @@ const server=http.createServer((req,res)=>{
  const file=bundle.outputFiles.find(f=>'/'+path.basename(f.path)===req.url);
  if(file){res.setHeader('Content-Type',file.path.endsWith('.css')?'text/css':'text/javascript');return res.end(file.contents);}
  if(req.url.startsWith('/api/')){res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({ok:true,llm:{avgLatencyMs:1500}}));}
- res.setHeader('Content-Type','text/html;charset=utf-8');res.end('<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/stdin.css"><div id="root" class="console-v2" style="padding:24px"></div><script src="/stdin.js"></script>');
+ res.setHeader('Content-Type','text/html;charset=utf-8');res.end('<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/stdin.css"><div id="root" style="padding:24px"></div><script src="/stdin.js"></script>');
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
 try{

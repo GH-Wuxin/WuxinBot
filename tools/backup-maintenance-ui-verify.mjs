@@ -37,7 +37,7 @@ const server=http.createServer(async(req,res)=>{
     res.statusCode=404;res.end('{}');return;
   }
   res.setHeader('content-type','text/html; charset=utf-8');
-  res.end('<!doctype html><html><link rel="stylesheet" href="/stdin.css"><div id="root" class="console-v2" style="padding:32px"></div><script src="/stdin.js"></script></html>');
+  res.end('<!doctype html><html><link rel="stylesheet" href="/stdin.css"><div id="root" style="padding:32px"></div><script src="/stdin.js"></script></html>');
 });
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 let browser;

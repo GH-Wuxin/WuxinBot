@@ -8,9 +8,8 @@ import {
   Timer,
   UsersRound,
 } from 'lucide-react';
-import { api } from '../../lib/api.js';
+import { useHealth } from '../../app/health.js';
 import { oneBotOnline } from '../../lib/qqStatus.js';
-import { usePollingResource } from '../../app/polling.js';
 import {
   usagePeriods,
   usageSummary,
@@ -151,7 +150,7 @@ function ServiceTrack({ online, link, label }) {
 
 function Hero() {
   const { paused, llm, db, go, model, qq, oneBot } = useConsole();
-  const health = usePollingResource(() => api('/api/health'), 10000);
+  const health = useHealth();
   const transport = qq?.transport || health.data?.onebot || oneBot;
   const online =
     qq?.account?.phase === 'loggedIn' ||

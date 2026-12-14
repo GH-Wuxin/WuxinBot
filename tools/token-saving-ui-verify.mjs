@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { chromium } from 'playwright-core';
+import { verifyLiveConsole } from './console-live-ui.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const executablePath = [process.env.WUXIN_TEST_BROWSER, 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
   '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', chromium.executablePath()].find(p => p && fs.existsSync(p));
@@ -35,7 +36,7 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify({ ok: true, llm: {} }));
   }
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.end('<!doctype html><html><meta charset="utf-8"><link rel="stylesheet" href="/stdin.css"><div id="root" class="console-v2" style="padding:24px"></div><script src="/stdin.js"></script></html>');
+  res.end('<!doctype html><html><meta charset="utf-8"><link rel="stylesheet" href="/stdin.css"><div id="root" style="padding:24px"></div><script src="/stdin.js"></script></html>');
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); let browser;
 try {
@@ -104,4 +105,6 @@ try {
   await page.locator('.wx-app.light').waitFor();
   assert.deepEqual(errors, []);
   console.log('PASS all-pages directory, quick view, keyboard search, connection dialog and theme persistence');
+  await verifyLiveConsole(page, current);
+  assert.deepEqual(errors, []);
 } finally { await browser?.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }

@@ -41,10 +41,10 @@
   .fleck:nth-child(even) { width: 7px; height: 7px; left: -3.5px; top: -3.5px; border-radius: 1px; background: white; }
   @media (prefers-reduced-motion:no-preference) {
     :root[data-motion=on] button:not(:disabled):not(.node):not(.hit):active { transform: none; }
-    .btn,.iconbtn,.energy,.more,.graphSwitch,.search,.qq,.profile button,.brand button,.seg button,.themes button,.inline,.rs-track button {
+    .btn,.iconbtn,.energy,.more,.graphSwitch,.search,.profile button,.brand button,.seg button,.themes button,.inline,.rs-track button {
       transition: scale 130ms var(--snap), color 135ms, background-color 155ms, translate 155ms var(--out), box-shadow 175ms, border-color 175ms, filter 140ms;
     }
-    .btn:hover:not(:disabled),.energy:hover,.iconbtn:hover,.graphSwitch:hover,.qq:hover,.brand button:hover,.search:hover {
+    .btn:hover:not(:disabled),.energy:hover,.iconbtn:hover,.graphSwitch:hover,.brand button:hover,.search:hover {
       translate: 0 -1.5px;
       scale: 1.025;
     }
@@ -54,13 +54,13 @@
     .iconbtn:hover svg { rotate: -8deg; }
     .drawerhead .iconbtn:hover svg { rotate: 90deg; }
     .graphSwitch:hover svg { scale: 1.12; }
-    .btn:active:not(:disabled),.iconbtn:active,.energy:active,.graphSwitch:active,.qq:active,.search:active,.seg button:active,.themes button:active,.more:active,.rs-track button:active,.brand button:active,.profile button:active {
+    .btn:active:not(:disabled),.iconbtn:active,.energy:active,.graphSwitch:active,.search:active,.seg button:active,.themes button:active,.more:active,.rs-track button:active,.brand button:active,.profile button:active {
       scale: .94;
       translate: 0 1px;
       transition-duration: 60ms;
       filter: brightness(1.13);
     }
-    .btn svg,.more svg,.qq>svg,.energy svg,.iconbtn svg,.graphSwitch svg,.inline svg,.roomicon,.navrow>svg,.reply>svg,.profile svg,.roomrow strong,.navrow>span,.rs-index,.stats span svg {
+    .btn svg,.more svg,.energy svg,.iconbtn svg,.graphSwitch svg,.inline svg,.roomicon,.navrow>svg,.reply>svg,.profile svg,.roomrow strong,.navrow>span,.rs-index,.stats span svg {
       transition: translate 210ms var(--out),scale 210ms var(--snap),rotate 235ms var(--snap),color 140ms,opacity 160ms;
     }
     .navrow>span { transition-delay: 15ms; }
@@ -69,8 +69,6 @@
     .navrow:active>svg,.rs-track button:active .rs-index { scale: .85; }
     .navrow[aria-current]>svg { animation: nav-tap 280ms var(--out); }
     .navrow { transition: color .135s,background-color .15s; }
-    .qq:hover>svg { translate: 0 2px; }
-    .qq .qpic img { transition: box-shadow .18s,rotate 230ms var(--snap); }
     .more:hover svg,.profile button:hover svg,.reply:hover>svg { translate: 3px 0; color: var(--accent); }
     .btn:hover svg:last-child:not(:first-child),.inline:hover svg { translate: 2px -1px; }
     .roomrow>button:first-child:hover .roomicon,.reply:hover .roomicon { scale: 1.075; rotate: -5deg; }
@@ -133,6 +131,6 @@
     .drawer .chat .mine { animation: incoming 265ms var(--out) 75ms both; }
     .toast { animation: toastIn .25s var(--snap) both; }
     .toast svg { animation: score 260ms var(--snap); }
-    .diag .statusGlyph,.qqintro img { animation: stamp 320ms var(--snap) 40ms both; }
+    .qqintro img { animation: stamp 320ms var(--snap) 40ms both; }
   }
 }

@@ -8,7 +8,7 @@ const backupTime = (backup) => {
   if (backup?.createdAt) return new Date(backup.createdAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
   const match = /(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})/.exec(String(backup?.name || ''));
   if (!match) return '—';
-  const [, year, month, day, hour, minute] = match;
+  const [, , month, day, hour, minute] = match;
   return `${Number(month)}/${Number(day)} ${hour}:${minute}`;
 };
 const backupKind = (backup) => {

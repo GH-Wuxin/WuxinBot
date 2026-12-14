@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { ArrowRight, ChevronRight, UsersRound } from 'lucide-react';
-import { api } from '../../lib/api.js';
+import { useAgentRuns, useAgentRun } from '../../app/resources.js';
 import { visibleMessage } from '../../lib/consoleMessages.js';
-import { groupSettings } from '../../lib/groupSettings.js';
+import { updateGroupSettings } from '../../lib/groupSettings.js';
 import { Avatar, groupAvatarUrl } from '../../components/Avatar.jsx';
 import {
   Block,
@@ -18,7 +18,7 @@ import {
   format,
   useConsole,
 } from '../../components/layout/controls.jsx';
-import { useResource, modes, origins, outcome, time, eventTitle } from '../Agent/shared.jsx';
+import { modes, origins, outcome, time, eventTitle } from '../Agent/shared.jsx';
 
 const idOf = (room) => String(room.groupId);
 const roomName = (room) => room.name || room.groupId;
@@ -49,14 +49,7 @@ export function useGroupEditor() {
     setSaving(true);
     setError('');
     try {
-      const result =
-        'pippiDrawEnabled' in patch
-          ? await api('/api/groups/' + encodeURIComponent(room.groupId) + '/draw', {
-              method: 'PATCH',
-              body: patch,
-            })
-          : await api('/api/groups', { method: 'POST', body: groupSettings(room, patch) });
-      await refreshState(result);
+      await refreshState(await updateGroupSettings(room, patch));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -234,7 +227,7 @@ export function GroupDrawer() {
 export function MessageRows({ items, limit }) {
   const { db, setOverlay } = useConsole();
   const list = items || recent(db).slice(0, limit);
-  const runs = useResource(list.length ? '/api/agent/runs' : '', 15000);
+  const runs = useAgentRuns(null, 15000, list.length > 0);
   const timings = new Map((runs.data?.items || []).map((r) => [r.id, r.firstMs]));
   const rooms = new Map((db.groups || []).map((r) => [idOf(r), r]));
   return (
@@ -319,7 +312,7 @@ export function ReplyDetails() {
   const { db, overlay, setOverlay, go } = useConsole();
   const m = overlay.message;
   const requestId = m.requestId || 'out:' + m.id;
-  const detail = useResource('/api/agent/runs?id=' + encodeURIComponent(requestId));
+  const detail = useAgentRun(requestId, 0);
   const run = detail.data;
   const receipt = run?.replies?.find((r) => m.sourceMessageId && String(r.id) === String(m.sourceMessageId));
   const source = receipt?.source || m.messageSource;
@@ -378,12 +371,12 @@ export function Agent() {
   const [selected, select] = useState(initial.requestId),
     [query, type] = useState('');
   const [tab, pick] = useState('steps');
-  const list = useResource('/api/agent/runs', 10000);
+  const list = useAgentRuns(null, 10000);
   const items = (list.data?.items || []).filter((r) =>
     contains(query, r.text, r.nickname, r.reason, r.groupId)
   );
   const id = items.find((r) => r.id === selected)?.id || items[0]?.id;
-  const detail = useResource(id ? '/api/agent/runs?id=' + encodeURIComponent(id) : '', 5000);
+  const detail = useAgentRun(id, 5000);
   const run = detail.data;
   return (
     <div className="cols agent">

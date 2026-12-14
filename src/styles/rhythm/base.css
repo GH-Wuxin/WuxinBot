@@ -115,7 +115,7 @@
     overflow-y: auto;
     scrollbar-width: none;
   }
-  .brand,.brand button,.search,.navrow,.themes,.themes button,.demo,.top,.controls,.master,.qq,.btn,.iconbtn,.profile,.profile button,.live,.stats span,.phead,.seg,.quantity,.more,.roomrow,.roomrow>button:first-child,.reply>span,.split,.row,.searchfield,.drawerhead,.qqintro,.searchlist button,.toast,.warning,.badge,.empty {
+  .brand,.brand button,.search,.navrow,.themes,.themes button,.top,.controls,.master,.btn,.iconbtn,.profile,.profile button,.live,.stats span,.phead,.seg,.quantity,.more,.roomrow,.roomrow>button:first-child,.reply>span,.split,.row,.searchfield,.drawerhead,.qqintro,.searchlist button,.toast,.warning,.badge,.empty {
     display: flex;
     align-items: center;
   }
@@ -162,7 +162,7 @@
   }
   .navrow>svg { color: var(--sub); }
   .navrow i { font: 500 11.5px var(--num); color: var(--sub); margin-left: auto; }
-  .navrow:hover,.rowbtn:hover { background: var(--soft); }
+  .navrow:hover { background: var(--soft); }
   .navrow[aria-current] { color: var(--active); font-weight: 600; background: var(--rose); }
   .navrow[aria-current] svg { color: var(--accent); stroke-width: 2.15; }
   .sidefoot { margin-top: auto; padding-top: 16px; }
@@ -178,7 +178,7 @@
     color: var(--head);
     font-weight: 600;
   }
-  .demo i,.live i,.qpic:after { background: #1fbe8b; border-radius: 50%; width: 7px; height: 7px; }
+  .live i { background: #1fbe8b; border-radius: 50%; width: 7px; height: 7px; }
   .workspace { display: flex; flex-direction: column; overflow: hidden; }
   .top { min-height: 81px; padding: 0 var(--pad); max-width: 1640px; width: 100%; margin-inline: auto; gap: 16px; }
   .date { color: var(--sub); font-size: 13px; display: flex; gap: 9px; align-items: center; padding-top: 3px; }
@@ -208,7 +208,7 @@
   .btn.fill:hover,.btn.accent:hover { background: #df417f; border-color: #df417f; }
   .btn.full { width: 100%; margin-top: 18px; }
   .pause svg { fill: currentColor; stroke-width: 1.5; }
-  .qpic img,.qqintro img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; box-shadow: 0 0 0 1px #29203811; }
+  .qqintro img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; box-shadow: 0 0 0 1px #29203811; }
   .switch {
     --sz: 16px;
     width: 34px;
@@ -405,7 +405,7 @@
   .blue { background: var(--bluebg); color: var(--blue); }
   .app.collapsed { --nav: 76px; }
   .collapsed aside { padding-inline: 12px; }
-  .collapsed .fold,.collapsed .brand span,.collapsed .search span,.collapsed .navrow span,.collapsed .navrow i,.collapsed kbd,.collapsed .demo,.collapsed .themes span {
+  .collapsed .fold,.collapsed .brand span,.collapsed .search span,.collapsed .navrow span,.collapsed .navrow i,.collapsed kbd,.collapsed .themes span {
     display: none;
   }
   .collapsed .brand,.collapsed .navrow,.collapsed .search { justify-content: center; padding: 0; margin-inline: 0; }
@@ -420,7 +420,6 @@
     .hero { min-height: 161px; }
     .heroInfo { padding-block: 17px; }
     .stats { margin-top: 16px; }
-    .heroArt { width: 203px; }
   }
   @media (max-height:740px) {
     .navrow { height: 33px; }
@@ -430,7 +429,6 @@
     .app { --g: 15px; }
     .brand,.top { min-height: 63px; }
     .hero { min-height: 145px; }
-    .heroArt { width: 184px; }
     .heroInfo { padding-block: 12px; }
     .stats { margin-top: 14px; }
     .stats b { font-size: 27px; }
@@ -444,28 +442,24 @@
   @media (max-width:1290px) {
     .app { --nav: 192px; --pad: 24px; --g: 16px; --in: 20px; }
     .heroInfo { padding-left: 25px; width: 68%; }
-    .heroArt { right: 4%; }
     .stats button+button { padding-left: 22px; }
     .seg button { padding: 5px 8px; }
     .brand { padding-left: 2px; }
     .brand button:first-child { font-size: 18px; gap: 7px; }
     .usagefoot div { flex-direction: column; gap: 2px; }
     .reply { gap: 12px; grid-template-columns: 1.2fr minmax(0,2.6fr) .75fr .6fr .6fr 13px; }
-    .heroDecor { right: -32px; }
   }
   @media (max-width:1150px) {
     .app { --nav: 179px; --pad: 20px; --g: 14px; --in: 17px; }
     .navrow { gap: 11px; padding-inline: 10px; }
     .brand img { width: 30px; height: 30px; }
     .brand button:first-child { font-size: 17px; }
-    .heroArt { width: 199px; right: 3.5%; }
     .stats button+button { padding-left: 16px; }
     .stats span { font-size: 12px; }
     .stats b { font-size: 26px; }
     .stats span svg { display: none; }
     .dashboard { grid-template-columns: minmax(0,1.85fr) minmax(270px,1fr); }
     .seg button { padding: 4px 7px; }
-    .heroDecor { right: -50px; width: 44%; }
     .heroInfo { padding-left: 21px; }
     .reply { gap: 8px; grid-template-columns: 1.3fr minmax(0,2.45fr) .7fr .62fr .62fr 14px; }
     .chartSurface { margin-right: 15px; }

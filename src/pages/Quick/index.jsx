@@ -19,7 +19,9 @@ import {
   Sun,
   UserRound,
 } from 'lucide-react';
-import { api, apiUrl } from '../../lib/api.js';
+import { useOsuStatus, usePippiOverview, useRandomImages, randomImageUrl } from '../../app/resources.js';
+import { api } from '../../lib/api.js';
+import { useHealth } from '../../app/health.js';
 import { usePollingResource } from '../../app/polling.js';
 import {
   useConsole,
@@ -36,7 +38,7 @@ import {
   duration,
   format,
 } from '../../components/layout/controls.jsx';
-import { useResource, modes, origins, time } from '../Agent/shared.jsx';
+import { modes, origins, time } from '../Agent/shared.jsx';
 import { Overview } from './Overview.jsx';
 import { Agent, Timeline, Groups, ReplyDetails, GroupDrawer, useGroupEditor } from './Records.jsx';
 import { Studio } from './Studio.jsx';
@@ -46,10 +48,7 @@ function Pippi() {
   const [selected, choose] = useState('recent');
   const [group, select] = useState(initial.groupId);
   const r = db.groups.find((g) => g.groupId === group) || db.groups[0];
-  const resource = useResource(
-    r ? '/api/pippi/overview?' + new URLSearchParams({ groupId: r.groupId }) : '',
-    15000
-  );
+  const resource = usePippiOverview(r?.groupId);
   const s = resource.data?.selected,
     self = resource.data?.self;
   if (!r)
@@ -368,7 +367,7 @@ function Diagnostics({ connection }) {
   const { db, go, qq, oneBot, setOverlay, error } = useConsole();
   const [pending, wait] = useState(false),
     [problem, fail] = useState('');
-  const health = useResource('/api/health', 5000);
+  const health = useHealth(5000);
   const transport = qq?.transport || health.data?.onebot || oneBot || {};
   const status = (value) => (value == null ? '未知' : value ? '正常' : '异常');
   async function connect() {
@@ -376,8 +375,8 @@ function Diagnostics({ connection }) {
     fail('');
     try {
       await api('/api/onebot/connect', { method: 'POST', timeoutMs: 15000 });
-      health.refresh();
-      qq?.refresh();
+      if (qq) qq.refresh();
+      else await health.refresh();
     } catch (err) {
       fail(err.message);
     } finally {
@@ -419,7 +418,7 @@ function Diagnostics({ connection }) {
 function Osu() {
   const { db, go } = useConsole();
   const [q, type] = useState('');
-  const status = useResource('/api/osu/status', 15000);
+  const status = useOsuStatus(15000);
   const people = new Map((db.users || []).map((u) => [String(u.userId), u.nickname]));
   const list = (status.data?.bindings || []).filter((b) =>
     [b.username, b.id, b.qq, people.get(String(b.qq))]
@@ -460,13 +459,12 @@ function Osu() {
 
 function Images() {
   const { db } = useConsole();
-  const stats = useResource('/api/random-image', 15000);
+  const stats = useRandomImages();
   const [file, choose] = useState(null),
     [tab, change] = useState('gallery');
   const { saving, update, error } = useGroupEditor();
   const recent = stats.data?.recent || [];
   const files = [...new Set(recent.map((m) => m.file).filter(Boolean))];
-  const src = (f) => apiUrl('/api/random-image/file?name=' + encodeURIComponent(f));
   const index = files.indexOf(file);
   return (
     <div className="stack">
@@ -488,7 +486,7 @@ function Images() {
           <section className="gallery">
             {files.map((name, i) => (
               <button key={name} onClick={() => choose(name)} aria-label={'查看图片 ' + (i + 1)}>
-                <img src={src(name)} loading="lazy" alt={name} />
+                <img src={randomImageUrl(name)} loading="lazy" alt={name} />
               </button>
             ))}
             {!files.length && <Empty text="还没有发送过图片" />}
@@ -520,7 +518,7 @@ function Images() {
                 sub={time(item.at)}
                 action={
                   <button onClick={() => choose(item.file)}>
-                    <img width="56" height="56" loading="lazy" src={src(item.file)} alt={item.file} />
+                    <img width="56" height="56" loading="lazy" src={randomImageUrl(item.file)} alt={item.file} />
                   </button>
                 }
               />
@@ -531,7 +529,7 @@ function Images() {
       </Loading>
       {index >= 0 && (
         <Drawer title={'图片 ' + (index + 1) + ' / ' + files.length} compact close={() => choose(null)}>
-          <img className="fullimage" alt={file} src={src(file)} />
+          <img className="fullimage" alt={file} src={randomImageUrl(file)} />
           <div className="split">
             <button className="btn" onClick={() => choose(files[(index + files.length - 1) % files.length])}>
               上一张

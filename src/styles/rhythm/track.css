@@ -92,7 +92,7 @@
   .switch i { height: 15px; width: 15px; }
   .switch[aria-checked=true] i { transform: translateX(15px); }
   .pause { padding-inline: 15px; }
-  .hint,.inline,.statusGlyph,.diag,.rs-head,.rs-head>span,.rs-track { display: flex; align-items: center; }
+  .hint,.inline,.diag,.rs-head,.rs-head>span,.rs-track { display: flex; align-items: center; }
   .inline { gap: 6px; font-weight: 550; color: var(--accent); font-size: 13px; }
   .inline:hover { text-decoration: underline; }
   .top h1 { position: relative; padding-left: 15px; font-size: 23px; }
@@ -129,7 +129,6 @@
   .dark .usagefoot>div:last-child b { color: var(--green); }
   .dark .reply.labels { background: #302738; }
   .dark button.reply:hover { background: #32293c; }
-  .dark .shade { box-shadow: none; }
   /* The three hit circles are real controls. The links have no pointer handling. */
   .hero,.mood {
     isolation: isolate;
@@ -290,7 +289,6 @@
   .dark .node.warn .node-label span { color: #ffd696; }
   .diag { gap: 14px; margin: 10px 0; border-radius: 14px; padding: 16px; background: var(--soft); }
   .diag small { display: block; margin-top: 4px; }
-  .statusGlyph { width: 44px; height: 44px; border-radius: 50%; flex-shrink: 0; justify-content: center; }
   .mood { display: flex; justify-content: space-between; padding: 25px 30px; gap: 20px; min-height: 206px; border: 0; }
   .mood:after { display: none; }
   .mood>div:first-child { flex: 1; }

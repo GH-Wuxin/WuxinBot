@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useOsuStatus } from '../../app/resources.js';
 import { api } from '../../lib/api.js';
 import { useQQOnline } from '../../components/QQAccount.jsx';
 
@@ -12,27 +13,11 @@ export function IntegrationsPage({ db, oneBot, saveSettings, refreshState }) {
   const [detecting, setDetecting] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [detectResult, setDetectResult] = useState(null);
-  const [status, setStatus] = useState(null);
-  const [statusError, setStatusError] = useState('');
-  const statusInFlight = useRef(false);
+  const { data: status, error: statusError } = useOsuStatus();
 
   useEffect(() => {
     if (!dirty) setDraft({ ...db.settings, oneBotAccessToken: '' });
   }, [db.settings, dirty]);
-
-  const loadStatus = async () => {
-    if (statusInFlight.current) return;
-    statusInFlight.current = true;
-    try { setStatus(await api('/api/osu/status', { timeoutMs: 10000 })); setStatusError(''); }
-    catch (error) { setStatusError(error?.message || String(error)); }
-    finally { statusInFlight.current = false; }
-  };
-
-  useEffect(() => {
-    loadStatus();
-    const timer = setInterval(loadStatus, 10000);
-    return () => clearInterval(timer);
-  }, []);
 
   const update = (field, value) => { setDirty(true); setDraft((current) => ({ ...current, [field]: value })); };
 

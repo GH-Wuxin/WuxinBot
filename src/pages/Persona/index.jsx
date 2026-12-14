@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { readPersonaCatalog } from '../../app/resources.js';
 import { api } from '../../lib/api.js';
 
 // 版式对齐原型 PAGES.persona：左「人格层」列表 + 右编辑区 + 实际调用记录。
@@ -62,13 +63,10 @@ export function PersonaPage({ db, saveSettings, onNavigate }) {
   const refreshStudio = useCallback(async () => {
     setLoading(true);
     setError('');
-    let studioData;
     try {
       // Authenticate once before parallel reads; concurrent 401s race the
       // shared admin-password prompt in the API helper.
-      studioData = await api('/api/persona/studio', { timeoutMs: 10000 });
-      setCatalog({ modules: studioData.modules || [], sections: studioData.sections || [],
-        programSections: studioData.programSections || [], archived: studioData.archived || 0 });
+      setCatalog(await readPersonaCatalog());
     } catch (studioError) {
       setError(studioError?.message || '人格目录加载失败');
       setLoading(false);

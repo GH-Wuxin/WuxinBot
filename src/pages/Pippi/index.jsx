@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { Activity, ArrowUpRight, BookOpen, Compass, Eye, Heart, History, RefreshCw, Search, Settings, Sparkles } from 'lucide-react';
+import { usePippiOverview, useResource } from '../../app/resources.js';
 import { api } from '../../lib/api.js';
-import { Button, Panel, Tabs, Tag, Empty, ErrorNote, Detail, Pager, Room, RuntimeBadges, useResource, time, count, ms, origins, outcome, modes, stages, actions } from '../Agent/shared.jsx';
+import { Button, Panel, Tabs, Tag, Empty, ErrorNote, Detail, Pager, Room, RuntimeBadges, time, count, ms, origins, outcome, modes, stages, actions } from '../Agent/shared.jsx';
 
 const sources={member:'成员主动设置',social:'本会话相处记录',default:'默认'};
 const kinds={experience:'经历',relationship:'关系变化',observation:'群聊观察',send:'发出的消息'};
@@ -107,7 +108,8 @@ function PippiRoom({db,groupId,select,initial,go}){
   const [query,filter]=useState({q:'',kind:'',person:'',speaker:'',offset:0,turnOffset:0});
   const [error,fail]=useState(''),[busy,lock]=useState(false);
   const update=patch=>filter(old=>({...old,offset:0,turnOffset:0,...patch}));
-  const resource=useResource('/api/pippi/overview?'+new URLSearchParams({groupId,userId,...query}),15000,true);
+  // This component is keyed by groupId. Keep the filters mounted while typing in this room.
+  const resource=usePippiOverview(groupId,{userId,...query},{keepPrevious:true});
   const data=resource.data,s=data?.selected,self=data?.self,p=s?.presence,a=self?.activity;
   async function mutate(url,method,body){
     if(busy)return false;

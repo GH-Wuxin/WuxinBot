@@ -1,18 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { BrainCircuit, Globe2, LogIn, LogOut, RefreshCw, Save } from 'lucide-react';
-import {
-  Button,
-  InlineHelp,
-  Input,
-  NumberInput,
-  SectionHeader,
-  SegmentedControl,
-  Select,
-  SettingGroup,
-  SettingRow,
-  Slider,
-  Switch,
-} from '../../components/ui/index.jsx';
 import { api } from '../../lib/api.js';
 import { codexLoginView } from './codexStatus.js';
 import { quotaWindows } from '../Dashboard/usageView.js';
@@ -252,8 +238,8 @@ export function ModelsPage({ db, saveSettings }) {
       <div className="stack">
         {section === 'account' && <div className="card">
           <div className="card-head"><span className="card-title">供应商与模型</span><span className="muted" style={{ fontSize: 12 }}>切换系列会复用对应接口与密钥</span></div>
-          <div className="field"><label>接口供应商</label>
-            <select value={draft.llmProvider || 'deepseek'} onChange={(event) => updateDraft(withProviderDefaults({ llmProvider: event.target.value }))}>
+          <div className="field"><label htmlFor="model-provider">接口供应商</label>
+            <select id="model-provider" value={draft.llmProvider || 'deepseek'} onChange={(event) => updateDraft(withProviderDefaults({ llmProvider: event.target.value }))}>
               {providerOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
             </select>
           </div>

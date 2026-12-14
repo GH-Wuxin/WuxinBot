@@ -42,6 +42,12 @@ try {
   });
   const play=await buildWuxinFallbackPayload(base,deps);
   check('recent play includes the latest failed play',()=>assert.equal(play.scores[0].score.id,1));
+  const firstPass=await buildWuxinFallbackPayload({...base,fallback:{...base.fallback,recentSource:'recent_pass'}},{
+    ...deps, api:{getUserRecentScores:async()=>[score(5,{passed:false}),score(6,{rank:'F'}),score(7)]}
+  });
+  check('first pass excludes both failure indicators',()=>assert.equal(firstPass.scores[0].score.id,7));
+  const empty=await executeWuxinFallback(base,{...deps,api:{getUserRecentScores:async()=>[]}});
+  check('empty recent history never fabricates a score',()=>assert.equal(empty.failure,true));
   const passed=await buildWuxinFallbackPayload({...base,fallback:{...base.fallback,recentSource:'recent_pass',recentIndex:2}},deps);
   check('second recent pass selects second passed result, not second raw result',()=>{assert.equal(passed.scores[0].score.id,4);assert.equal(calls.at(-1)[3],100);});
   const noPass=await executeWuxinFallback({...base,fallback:{...base.fallback,recentSource:'recent_pass'}},{...deps,api:{getUserRecentScores:async()=>[recent[0]]}});

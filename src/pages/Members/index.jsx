@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useOsuStatus } from '../../app/resources.js';
 import { api } from '../../lib/api.js';
 import { ConfirmDialog } from '../../components/ui/index.jsx';
-import { Avatar, groupAvatarUrl, userAvatarUrl } from '../../components/Avatar.jsx';
+import { Avatar, userAvatarUrl } from '../../components/Avatar.jsx';
 
 // 版式对齐原型 PAGES.members：成员表 + 右侧档案卡；成员来源是消息与成员策略的并集。
 const policyLabels = {
@@ -16,7 +17,7 @@ export function MembersPage({ initial = {}, db, refreshState }) {
   const [editing, setEditing] = useState(false);
   const [policyConfirm, setPolicyConfirm] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [bindings, setBindings] = useState([]);
+  const { data: status } = useOsuStatus(0);
   const [form, setForm] = useState(null);
 
   const groups = db.groups || [];
@@ -25,15 +26,9 @@ export function MembersPage({ initial = {}, db, refreshState }) {
   const messages = db.messages || [];
   const experience = db.experience || {};
 
-  useEffect(() => {
-    let alive = true;
-    api('/api/osu/status', { timeoutMs: 10000 })
-      .then((data) => { if (alive) setBindings(Array.isArray(data?.bindings) ? data.bindings : []); })
-      .catch(() => { if (alive) setBindings([]); });
-    return () => { alive = false; };
-  }, []);
-
-  const bindingMap = useMemo(() => Object.fromEntries(bindings.map((binding) => [String(binding.qq), binding])), [bindings]);
+  const bindingMap = useMemo(() => Object.fromEntries(
+    (status?.bindings || []).map(binding => [String(binding.qq), binding])
+  ), [status]);
 
   const rows = useMemo(() => {
     const map = new Map();
@@ -73,7 +68,6 @@ export function MembersPage({ initial = {}, db, refreshState }) {
   }, [messages, policies, bindingMap, experience, groupMap, search]);
 
   const selected = rows.find((row) => row.key === selectedKey) || rows[0] || null;
-  const selectedPolicy = selected?.policy || null;
   const recentMessages = useMemo(() => {
     if (!selected) return [];
     return messages

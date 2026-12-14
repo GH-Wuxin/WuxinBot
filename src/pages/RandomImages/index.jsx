@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
-import { usePollingResource } from '../../app/polling.js';
-import { groupSettings } from '../../lib/groupSettings.js';
-import { api, apiUrl } from '../../lib/api.js';
+import { useRandomImages, randomImageUrl } from '../../app/resources.js';
+import { updateGroupSettings } from '../../lib/groupSettings.js';
 import { RefreshButton } from '../../components/ui/RefreshButton.jsx';
 
 // 版式对齐原型 PAGES.randomImages：数字卡 + 图池 + 发送设置 + 最近发送。
@@ -36,7 +35,7 @@ export function RandomImagesPage({ db, refreshState, saveSettings }) {
   const [groupQuery, setGroupQuery] = useState('');
   const [bulkPending, setBulkPending] = useState(false);
   const [operationError, setOperationError] = useState('');
-  const stats = usePollingResource(() => api('/api/random-image', { timeoutMs: 15000 }), 15000);
+  const stats = useRandomImages();
   const snapshot = stats.data || {};
   const statByGroup = new Map((snapshot.groups || []).map((group) => [String(group.groupId), group]));
   const recent = snapshot.recent || [];
@@ -54,7 +53,7 @@ export function RandomImagesPage({ db, refreshState, saveSettings }) {
     try {
       for (const group of visibleGroups) {
         if ((group.randomImageEnabled === true) === next) continue;
-        latest = await api('/api/groups', { method: 'POST', body: groupSettings(group, { randomImageEnabled: next }) });
+        latest = await updateGroupSettings(group, { randomImageEnabled: next });
       }
     } catch (error) {
       setOperationError(error?.message || String(error));
@@ -98,16 +97,12 @@ export function RandomImagesPage({ db, refreshState, saveSettings }) {
     setPending(groupId);
     setOperationError('');
     try {
-      const response = await api('/api/groups', {
-        method: 'POST',
-        timeoutMs: 15000,
-        body: groupSettings(group, patch),
-      });
+      const response = await updateGroupSettings(group, patch);
       const savedGroup = response?.db?.groups?.find((item) => String(item.groupId) === groupId);
       if (!savedGroup || !Object.prototype.hasOwnProperty.call(savedGroup, 'randomImageEnabled')) {
         throw new Error('WuxinBot 服务仍在运行旧版本，请先重启 WuxinBot 后再修改随机发图。');
       }
-      await refreshState();
+      await refreshState(response);
     } catch (error) {
       setOperationError(error?.message || String(error));
     } finally {
@@ -139,7 +134,7 @@ export function RandomImagesPage({ db, refreshState, saveSettings }) {
         {recent.length ? <div className="grid-tiles">
           {recent.slice(0, 20).map((item) => <figure key={item.groupId + item.at + item.file} className="tile" style={{ margin: 0, overflow: 'hidden', position: 'relative' }}>
             <img
-              src={apiUrl('/api/random-image/file?name=' + encodeURIComponent(item.file))}
+              src={randomImageUrl(item.file)}
               alt={item.file}
               loading="lazy"
               style={{ width: '100%', height: '100%', objectFit: 'cover' }}

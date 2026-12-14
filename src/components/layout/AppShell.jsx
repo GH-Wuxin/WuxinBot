@@ -31,6 +31,7 @@ import {
   MessageCircle,
 } from 'lucide-react';
 import { visibleMessage } from '../../lib/consoleMessages.js';
+import { ReplyProcesses } from '../ReplyProcesses.jsx';
 import { Avatar, userAvatarUrl } from '../Avatar.jsx';
 import { QQAvatarButton, QQBanner, QQStatus, useQQ } from '../QQAccount.jsx';
 import { ConsoleContext, useConsole, Drawer, Tabs, SearchField, Empty } from './controls.jsx';
@@ -532,6 +533,7 @@ export function AppShell({
                 <button onClick={() => setError('')}>关闭</button>
               </div>
             )}
+            {(page === 'overview' || page === 'agent') && <ReplyProcesses groups={db.groups} />}
             {full ? (
               <div id="view" className="view wx-detail" data-view={page}>
                 {children}

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { updateGroupSettings } from '../../lib/groupSettings.js';
 import { api } from '../../lib/api.js';
 import { ConfirmDialog } from '../../components/ui/index.jsx';
 import { Avatar, groupAvatarUrl, userAvatarUrl } from '../../components/Avatar.jsx';
@@ -131,16 +132,14 @@ export function GroupsPage({ initial = {}, db, refreshState, saveSettings }) {
     setProfileEditing(false);
   };
   const saveGroup = async (payload = form) => runAction('save-group', async () => {
-    await api('/api/groups', { method: 'POST', body: payload, timeoutMs: 15000 });
-    await refreshState();
+    await refreshState(await updateGroupSettings(payload));
     setCreating(false);
     setEditing(false);
     setSelectedId(payload.groupId);
     setForm({ ...payload });
   });
   const toggleGroup = async (group) => runAction(`toggle-${group.groupId}`, async () => {
-    await api('/api/groups', { method: 'POST', body: { ...group, enabled: !group.enabled }, timeoutMs: 15000 });
-    await refreshState();
+    await refreshState(await updateGroupSettings(group, { enabled: !group.enabled }));
   });
 
   const pippiDrawEnabled = selectedGroup?.pippiDrawEnabled === true;
@@ -149,12 +148,7 @@ export function GroupsPage({ initial = {}, db, refreshState, saveSettings }) {
     const { groupId } = selectedGroup;
     try {
       await runAction('pippi-draw', async () => {
-        await api('/api/groups/' + encodeURIComponent(groupId) + '/draw', {
-          method: 'PATCH',
-          body: { pippiDrawEnabled: !pippiDrawEnabled },
-          timeoutMs: 15000,
-        });
-        await refreshState();
+        await refreshState(await updateGroupSettings(selectedGroup, { pippiDrawEnabled: !pippiDrawEnabled }));
         setForm((current) => String(current.groupId) === String(groupId)
           ? { ...current, pippiDrawEnabled: !pippiDrawEnabled } : current);
       });

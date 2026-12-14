@@ -40,7 +40,7 @@
 #view .page-head h1,#view .pc-heading h1 { display: none; }
 #view .page-head,#view .pc-heading { align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 18px; }
 #view .page-head p,#view .pc-heading p { margin: 0; }
-#view .card,#view .pc-panel,#view .proc,#view .pc-stat,.v2-card {
+#view .card,#view .pc-panel,#view .proc,#view .pc-stat {
   border: 1px solid var(--line);
   background: var(--panel);
   border-radius: 17px;

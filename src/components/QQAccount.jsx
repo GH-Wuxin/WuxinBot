@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { ExternalLink, RefreshCw, X, QrCode } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
+import { useHealth } from '../app/health.js';
 import { api } from '../lib/api.js';
 import { qqStatus, oneBotOnline } from '../lib/qqStatus.js';
 import { Avatar, userAvatarUrl } from './Avatar.jsx';
@@ -30,7 +31,8 @@ export function QQAccountProvider({ children }) {
   const [open, setOpen] = useState(false);
   const [scan, setScan] = useState(false);
   const [account, setAccount] = useState(null);
-  const [transport, setTransport] = useState(null);
+  const health = useHealth(bridge ? (open ? 1800 : 10000) : 0);
+  const transport = health.data?.onebot || null;
   const [revision, setRevision] = useState(0);
   const [delayed, setDelayed] = useState(false);
   const recovering = useRef(false);
@@ -41,7 +43,10 @@ export function QQAccountProvider({ children }) {
     setScan(false);
     setAccount(current => current && { ...current, qr: undefined });
   }, []);
-  const refresh = useCallback(() => setRevision(n => n + 1), []);
+  const refresh = useCallback(() => {
+    setRevision(n => n + 1);
+    void health.refresh();
+  }, [health.refresh]);
 
   useEffect(() => bridge?.onOpen(show), [bridge, show]);
   useEffect(() => {
@@ -53,14 +58,10 @@ export function QQAccountProvider({ children }) {
       clearTimeout(timer);
       if (!active || pending || document.hidden) return;
       pending = true;
-      const [next, health] = await Promise.all([
-        bridge.status(open && scan).catch(() => ({ phase: 'unreachable' })),
-        api('/api/health', { timeoutMs: 2800 }, false).catch(() => null),
-      ]);
+      const next = await bridge.status(open && scan).catch(() => ({ phase: 'unreachable' }));
       pending = false;
       if (!active) return;
       setAccount(next.phase ? next : { ...next, phase: 'unreachable' });
-      setTransport(health?.onebot || null);
       timer = setTimeout(poll, open ? 1800 : 10000);
     }
     void poll();

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import './styles/tokens.css';
 import './styles/globals.css';
 import './styles/components.css';
@@ -12,6 +12,7 @@ import { QuickPage, QuickPanels } from './pages/Quick/index.jsx';
 import { quickIds } from './components/layout/navigation.js';
 import './styles/rhythm/shell.css';
 import './styles/rhythm/details.css';
+import { createConsoleStateReader } from './app/consoleState.js';
 import { AppShell } from './components/layout/AppShell.jsx';
 import { QQAccountProvider } from './components/QQAccount.jsx';
 import { DashboardPage } from './pages/Dashboard/index.jsx';
@@ -53,42 +54,16 @@ function Console() {
   const [state, setState] = useState(null);
 
   const [loadError, setLoadError] = useState('');
-  const refreshInFlight = useRef(null);
-  const refreshAbort = useRef(null);
-  const stateRevision = useRef('');
-  const mounted = useRef(false);
   const desktop = Boolean(typeof window !== 'undefined' && window.desktop?.isDesktop);
-
-  const refresh = useCallback(() => {
-    if (refreshInFlight.current) return refreshInFlight.current;
-    const controller = new AbortController();
-    refreshAbort.current = controller;
-    const request = (async () => {
-      try {
-        const revisionData = await api('/api/state/revision', { signal: controller.signal, timeoutMs: 5000 });
-        if (stateRevision.current && revisionData.revision === stateRevision.current) {
-          if (mounted.current) setLoadError('');
-          return;
-        }
-        const data = await api('/api/state', { signal: controller.signal, timeoutMs: 10000 });
-        if (mounted.current && !controller.signal.aborted) {
-          stateRevision.current = data.revision || revisionData.revision || '';
-          setState(data);
-          setLoadError('');
-        }
-      } catch (error) {
-        if (mounted.current && error?.message !== '请求已取消') setLoadError(error.message || String(error));
-      } finally {
-        if (refreshAbort.current === controller) refreshAbort.current = null;
-        refreshInFlight.current = null;
-      }
-    })();
-    refreshInFlight.current = request;
-    return request;
-  }, []);
+  const writes = useRef(Promise.resolve());
+  const [reader] = useState(() => createConsoleStateReader(
+    api,
+    snapshot => setState(current => ({ ...current, ...snapshot })),
+    setLoadError
+  ));
+  const refresh = reader.refresh;
 
   useEffect(() => {
-    mounted.current = true;
     let stopped = false;
     let timer = null;
     const schedule = () => {
@@ -96,7 +71,7 @@ function Console() {
       if (!stopped && document.visibilityState !== 'hidden') timer = window.setTimeout(run, 10000);
     };
     const run = async () => {
-      await refresh();
+      await reader.poll();
       schedule();
     };
     const onVisibilityChange = () => {
@@ -111,20 +86,25 @@ function Console() {
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       stopped = true;
-      mounted.current = false;
       if (timer) window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
-      refreshAbort.current?.abort();
+      reader.cancel();
     };
-  }, [refresh]);
+  }, [reader]);
 
-  const saveSettings = async (patch) => {
-    const data = await api('/api/settings', { method: 'POST', body: patch, timeoutMs: 15000 });
-    rememberAdminPassword(patch.adminPassword);
-    await refresh(data);
+  const saveSettings = (patch) => {
+    // Independent controls may be clicked in quick succession. Apply their
+    // full snapshots in write order, and allow a retry after a failed write.
+    const save = writes.current.then(async () => {
+      const data = await api('/api/settings', { method: 'POST', body: patch, timeoutMs: 15000 });
+      rememberAdminPassword(patch.adminPassword);
+      await refresh(data);
+    });
+    writes.current = save.catch(() => {});
+    return save;
   };
 
-  if (!state && desktop) return <RuntimePage standalone onServerReady={refresh} loadError={loadError} />;
+  if (!state && desktop) return <RuntimePage standalone onServerReady={reader.poll} loadError={loadError} />;
   if (!state) {
     return <div className="boot"><p>{loadError || '正在打开控制台...'}</p>{loadError && <button onClick={() => { resetAdminAuthPrompt(); refresh(); }}>重试</button>}</div>;
   }
