@@ -24,12 +24,13 @@ const modeLabel = (mode) => modeOptions.find((item) => item.value === mode)?.lab
 const hasProfileContent = (profile) => profileFields.some(([field]) => String(profile?.[field] || '').trim());
 const levelPpLabel = (entry) => `${Math.floor(Number(entry?.xp || 0) / 100) * 100}pp`;
 
-export function GroupsPage({ db, refreshState, saveSettings }) {
+export function GroupsPage({ initial = {}, db, refreshState, saveSettings }) {
   const groups = db.groups || [];
-  const [selectedId, setSelectedId] = useState(groups[0]?.groupId || '');
+  const firstGroup = groups.find(g => String(g.groupId) === String(initial.groupId)) || groups[0];
+  const [selectedId, setSelectedId] = useState(firstGroup?.groupId || '');
   const [creating, setCreating] = useState(groups.length === 0);
   const [editing, setEditing] = useState(false);
-  const [form, setForm] = useState(groups[0] ? { ...groups[0] } : { ...emptyGroup });
+  const [form, setForm] = useState(firstGroup ? { ...firstGroup } : { ...emptyGroup });
   const [search, setSearch] = useState('');
   const [profileEditing, setProfileEditing] = useState(false);
   const [profileDraft, setProfileDraft] = useState({});

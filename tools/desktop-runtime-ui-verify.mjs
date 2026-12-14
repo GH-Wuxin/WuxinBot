@@ -29,6 +29,8 @@ async function openRuntimePage(t) {
       import './src/styles/prototype.css';
       import './src/styles/overrides.css';
       import './src/styles/qq-account.css';
+      import './src/styles/rhythm/shell.css';
+      import './src/styles/rhythm/details.css';
       const content = window.testShell
         ? <AppShell page="overview" db={{ settings: { selfQq: '11111' } }} />
         : <RuntimePage standalone />;
@@ -51,9 +53,13 @@ async function openRuntimePage(t) {
     }
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise((resolve) => server.close(resolve)));
-  const browser = await chromium.launch({ executablePath: browserPath, headless: true });
-  t.after(() => browser.close());
+  let browser;
+  // Close the polling renderer before waiting for HTTP keep-alive connections.
+  t.after(async () => {
+    await browser?.close();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  browser = await chromium.launch({ executablePath: browserPath, headless: true });
   const page = await browser.newPage({ viewport: { width: 1440, height: 920 } });
   const browserErrors = [];
   page.on('pageerror', (error) => browserErrors.push(error.message));

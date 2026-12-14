@@ -8,6 +8,10 @@ import './styles/prototype.css';
 import './styles/overrides.css';
 import './pages/Dashboard/usage.css';
 import './styles/qq-account.css';
+import { QuickPage, QuickPanels } from './pages/Quick/index.jsx';
+import { quickIds } from './components/layout/navigation.js';
+import './styles/rhythm/shell.css';
+import './styles/rhythm/details.css';
 import { AppShell } from './components/layout/AppShell.jsx';
 import { QQAccountProvider } from './components/QQAccount.jsx';
 import { DashboardPage } from './pages/Dashboard/index.jsx';
@@ -37,7 +41,15 @@ export function App() {
 function Console() {
   const [tab, setTab] = useState('overview');
   const [selection, setSelection] = useState({});
-  const navigate = (page, next = {}) => { setSelection(next); setTab(page); };
+  const [detailed, setDetailed] = useState(false);
+  const [visit, newVisit] = useState(0);
+  const navigate = (page, next = {}, full = true) => {
+    setSelection(next);
+    setTab(page);
+    setDetailed(full);
+    newVisit(n => n + 1);
+  };
+  const full = detailed || (!quickIds.includes(tab) && tab !== 'settings');
   const [state, setState] = useState(null);
 
   const [loadError, setLoadError] = useState('');
@@ -54,9 +66,12 @@ function Console() {
     const request = (async () => {
       try {
         const revisionData = await api('/api/state/revision', { signal: controller.signal, timeoutMs: 5000 });
-        if (stateRevision.current && revisionData.revision === stateRevision.current) return;
+        if (stateRevision.current && revisionData.revision === stateRevision.current) {
+          if (mounted.current) setLoadError('');
+          return;
+        }
         const data = await api('/api/state', { signal: controller.signal, timeoutMs: 10000 });
-        if (mounted.current) {
+        if (mounted.current && !controller.signal.aborted) {
           stateRevision.current = data.revision || revisionData.revision || '';
           setState(data);
           setLoadError('');
@@ -105,10 +120,8 @@ function Console() {
 
   const saveSettings = async (patch) => {
     const data = await api('/api/settings', { method: 'POST', body: patch, timeoutMs: 15000 });
-    refreshAbort.current?.abort();
     rememberAdminPassword(patch.adminPassword);
-    if (data.revision) stateRevision.current = data.revision;
-    setState((current) => ({ ...current, db: data.db }));
+    await refresh(data);
   };
 
   if (!state && desktop) return <RuntimePage standalone onServerReady={refresh} loadError={loadError} />;
@@ -118,32 +131,40 @@ function Console() {
 
   const db = state.db;
   return <AppShell
+    key={db.settings.selfQq}
     page={tab}
+    initial={selection}
+    full={full}
+    quick={<QuickPage key={tab} />}
+    panels={<QuickPanels />}
+    warning={loadError && <div className="warning" role="alert">连接刷新失败，正在显示上一次数据：{loadError}<button onClick={refresh}>重试</button></div>}
+    saveSettings={saveSettings}
+    refreshState={refresh}
     onNavigate={navigate}
     db={db}
     oneBot={state.oneBot}
-    onStopAll={async () => { await api('/api/stop-all', { method: 'POST', timeoutMs: 10000 }); refresh(); }}
     onPauseToggle={() => saveSettings({ globalPaused: !db.settings.globalPaused })}
     onLlmToggle={() => saveSettings({ llmEnabled: db.settings.llmEnabled === false })}
   >
-    {loadError && <div className="osu-inline-warning" role="alert">连接刷新失败，正在显示上一次数据：{loadError}</div>}
-    {tab === 'overview' && <DashboardPage db={db} oneBot={state.oneBot} saveSettings={saveSettings} refreshState={refresh} onNavigate={navigate} />}
-    {tab === 'groups' && <GroupsPage db={db} refreshState={refresh} saveSettings={saveSettings} />}
-    {tab === 'randomImages' && <RandomImagesPage db={db} refreshState={refresh} saveSettings={saveSettings} />}
-    {tab === 'agent' && <AgentPage key={db.settings.selfQq} db={db} initial={selection} onNavigate={navigate} saveSettings={saveSettings} />}
-    {tab === 'osu' && <OsuPage db={db} refreshState={refresh} />}
-    {tab === 'members' && <MembersPage db={db} refreshState={refresh} />}
-    {tab === 'persona' && <PersonaPage db={db} saveSettings={saveSettings} onNavigate={navigate} />}
-    {tab === 'memory' && <MemoryPage db={db} initial={selection} saveSettings={saveSettings} refreshState={refresh} />}
-    {tab === 'relationships' && <RelationshipsPage db={db} refreshState={refresh} />}
-    {tab === 'pippi' && <PippiPage key={db.settings.selfQq} db={db} initial={selection} onNavigate={navigate} />}
-    {tab === 'social' && <SocialPage db={db} initial={selection} refreshState={refresh} saveSettings={saveSettings} />}
-    {tab === 'profileLogs' && <ProfileLogsPage />}
-    {tab === 'model' && <ModelsPage db={db} saveSettings={saveSettings} />}
-    {tab === 'integrations' && <IntegrationsPage db={db} oneBot={state.oneBot} saveSettings={saveSettings} refreshState={refresh} />}
-    {tab === 'permissions' && <PermissionsPage db={db} saveSettings={saveSettings} refreshState={refresh} />}
-    {tab === 'logs' && <LogsPage db={db} />}
-    {tab === 'maintenance' && <MaintenancePage />}
-    {tab === 'runtime' && <RuntimePage onServerReady={refresh} />}
+    <React.Fragment key={visit}>
+      {tab === 'overview' && <DashboardPage db={db} oneBot={state.oneBot} saveSettings={saveSettings} refreshState={refresh} onNavigate={navigate} />}
+      {tab === 'groups' && <GroupsPage initial={selection} db={db} refreshState={refresh} saveSettings={saveSettings} />}
+      {tab === 'randomImages' && <RandomImagesPage db={db} refreshState={refresh} saveSettings={saveSettings} />}
+      {tab === 'agent' && <AgentPage key={db.settings.selfQq} db={db} initial={selection} onNavigate={navigate} saveSettings={saveSettings} />}
+      {tab === 'osu' && <OsuPage initial={selection} db={db} refreshState={refresh} />}
+      {tab === 'members' && <MembersPage initial={selection} db={db} refreshState={refresh} />}
+      {tab === 'persona' && <PersonaPage db={db} saveSettings={saveSettings} onNavigate={navigate} />}
+      {tab === 'memory' && <MemoryPage db={db} initial={selection} saveSettings={saveSettings} refreshState={refresh} />}
+      {tab === 'relationships' && <RelationshipsPage db={db} refreshState={refresh} />}
+      {tab === 'pippi' && <PippiPage key={db.settings.selfQq} db={db} initial={selection} onNavigate={navigate} />}
+      {tab === 'social' && <SocialPage db={db} initial={selection} refreshState={refresh} saveSettings={saveSettings} />}
+      {tab === 'profileLogs' && <ProfileLogsPage />}
+      {tab === 'model' && <ModelsPage db={db} saveSettings={saveSettings} />}
+      {tab === 'integrations' && <IntegrationsPage db={db} oneBot={state.oneBot} saveSettings={saveSettings} refreshState={refresh} />}
+      {tab === 'permissions' && <PermissionsPage db={db} saveSettings={saveSettings} refreshState={refresh} />}
+      {tab === 'logs' && <LogsPage db={db} />}
+      {tab === 'maintenance' && <MaintenancePage />}
+      {tab === 'runtime' && <RuntimePage onServerReady={refresh} />}
+    </React.Fragment>
   </AppShell>;
 }

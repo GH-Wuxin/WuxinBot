@@ -1,255 +1,555 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { paletteForButton, pulseButton } from '../../lib/ripple.js';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  LayoutDashboard,
+  UsersRound,
+  MessagesSquare,
+  Disc3,
+  UserRound,
+  Heart,
+  Workflow,
+  BookHeart,
+  Images,
+  Bookmark,
+  Network,
+  MessageCircleMore,
+  FileText,
+  SquareTerminal,
+  Cpu,
+  Boxes,
+  Shield,
+  Database,
+  Settings,
+  Search,
+  Layers,
+  Sun,
+  Moon,
+  Leaf,
+  LogIn,
+  PanelLeft,
+  PanelLeftOpen,
+  ChevronRight,
+  MessageCircle,
+} from 'lucide-react';
+import { visibleMessage } from '../../lib/consoleMessages.js';
 import { Avatar, userAvatarUrl } from '../Avatar.jsx';
 import { QQAvatarButton, QQBanner, QQStatus, useQQ } from '../QQAccount.jsx';
+import { ConsoleContext, useConsole, Drawer, Tabs, SearchField, Empty } from './controls.jsx';
+import { Glide, useControlMotion, changeTheme } from './motion.jsx';
+import { index, searches, quickIds, tabs } from './navigation.js';
 
-// 结构与 class 名严格对齐原型 index.html 的 .topbar，不做重设计。
-const PRIMARY = [
-  { id: 'overview', label: '总览' },
-  { id: 'pippi', label: 'Pippi' },
-  { id: 'agent', label: 'Agent' },
-  { id: 'groups', label: '群聊' },
-  { id: 'osu', label: 'osu!' },
-  { id: 'logs', label: '日志' },
-];
-
-const MORE_GROUPS = [
-  {
-    title: '运行与群聊',
-    items: [
-      { id: 'randomImages', label: '随机发图' },
-      { id: 'runtime', label: '运行控制' },
+const nav = [
+  [
+    '常用',
+    [
+      ['overview', '总览', LayoutDashboard],
+      ['groups', '群聊管理', UsersRound],
+      ['logs', '消息记录', MessagesSquare],
+      ['osu', 'osu!', Disc3],
+      ['members', '成员', UserRound],
     ],
-  },
-  {
-    title: '群友与记忆',
-    items: [
-      { id: 'members', label: '成员' },
-      { id: 'persona', label: '人设' },
-      { id: 'memory', label: '记忆' },
-      { id: 'relationships', label: '关系' },
-      { id: 'social', label: '接话与好感' },
-      { id: 'profileLogs', label: '画像日志' },
+  ],
+  [
+    'Pippi',
+    [
+      ['pippi', 'Pippi', Heart],
+      ['agent', 'Agent', Workflow],
+      ['persona', '人设', BookHeart],
+      ['randomImages', '随机发图', Images],
     ],
-  },
-  {
-    title: '系统设置',
-    items: [
-      { id: 'model', label: '模型' },
-      { id: 'integrations', label: '集成' },
-      { id: 'permissions', label: '权限' },
-      { id: 'maintenance', label: '维护' },
+  ],
+  [
+    '群友与记忆',
+    [
+      ['memory', '长期记忆', Bookmark],
+      ['relationships', '关系', Network],
+      ['social', '接话与好感', MessageCircleMore],
+      ['profileLogs', '画像日志', FileText],
     ],
-  },
+  ],
+  [
+    '系统',
+    [
+      ['runtime', '运行控制', SquareTerminal],
+      ['model', '模型', Cpu],
+      ['integrations', '集成', Boxes],
+      ['permissions', '权限', Shield],
+      ['maintenance', '维护', Database],
+    ],
+  ],
 ];
+const entries = [...nav.flatMap((s) => s[1]), ['settings', '偏好设置', Settings]];
 
-const SEARCH_FEATURES = [
-  { label: '总览', page: 'overview', kind: '页面', keys: '首页 概览 dashboard' },
-  { label: '群聊', page: 'groups', kind: '页面', keys: '群 参与模式 开关' },
-  { label: 'osu!', page: 'osu', kind: '页面', keys: '查分 玩家 绑定' },
-  { label: '日志', page: 'logs', kind: '页面', keys: '请求 时间线 决策' },
-  { label: '运行控制', page: 'runtime', kind: '页面', keys: '进程 服务 启动' },
-  { label: '随机发图', page: 'randomImages', kind: '页面', keys: '表情 图池 概率' },
-  { label: 'Agent', page: 'agent', kind: '页面', keys: '工具 决策 沙盒 试聊 运行记录 追踪 能力' },
-  { label: '成员', page: 'members', kind: '页面', keys: '群友 QQ 身份' },
-  { label: '人设', page: 'persona', kind: '页面', keys: '人格 prompt 分层' },
-  { label: '记忆', page: 'memory', kind: '页面', keys: '长期画像 近期动态' },
-  { label: '关系', page: 'relationships', kind: '页面', keys: '关系强度 互动' },
-  { label: 'Pippi', page: 'pippi', kind: '页面', keys: '人格 状态 心情 感知 关系 经历 接话' },
-  { label: '接话与好感', page: 'social', kind: '页面', keys: 'pippi v2 好感 情绪 自然接话 亲近 称呼' },
-  { label: '画像日志', page: 'profileLogs', kind: '页面', keys: '画像 证据 变化' },
-  { label: '模型', page: 'model', kind: '页面', keys: 'llm 供应商 key' },
-  { label: '集成', page: 'integrations', kind: '页面', keys: 'onebot 外部服务 webhook' },
-  { label: '权限', page: 'permissions', kind: '页面', keys: '命令 角色 矩阵' },
-  { label: '维护', page: 'maintenance', kind: '页面', keys: '备份 恢复 重算' },
-  // 功能项：与原型一样可以搜到页内区块，而不是只能搜到页面名。
-  { label: '备份与恢复', page: 'maintenance', kind: '功能', keys: '备份 恢复 快照' },
-  { label: '重算任务', page: 'maintenance', kind: '功能', keys: '重算 群画像 记忆 关系' },
-  { label: '进程启停与配置', page: 'runtime', kind: '功能', keys: '启动 停止 重启 pid 进程' },
-  { label: 'PostgreSQL / MariaDB', page: 'runtime', kind: '功能', keys: 'postgres mysql mariadb 数据库' },
-  { label: '外部 Bot 进程', page: 'runtime', kind: '功能', keys: '雨沐 猫猫 消防栓 lazybot 渲染' },
-  { label: 'OneBot 连接', page: 'integrations', kind: '功能', keys: 'onebot 探测 上报 webhook' },
-  { label: 'Codex 通道', page: 'model', kind: '功能', keys: 'codex 配额 登录' },
-  { label: '供应商与 API Key', page: 'model', kind: '功能', keys: 'key 地址 模型 供应商' },
-  { label: '命令权限矩阵', page: 'permissions', kind: '功能', keys: '命令 群员 管理 主人' },
-  { label: '人格层编辑', page: 'persona', kind: '功能', keys: '人格 prompt 分层 注入' },
-  { label: '群画像自动更新', page: 'groups', kind: '功能', keys: '画像 阈值 自动' },
-  { label: '玩家档案抽屉', page: 'osu', kind: '功能', keys: '玩家 bp 技能 分析' },
-  { label: '日志时间线', page: 'logs', kind: '功能', keys: '请求 事件 阶段' },
-  { label: '随机图池', page: 'randomImages', kind: '功能', keys: '图池 表情 概率 群开关' },
-];
-
-export function AppShell({ page, onNavigate, db, oneBot, onPauseToggle, onLlmToggle, children }) {
-  const [moreOpen, setMoreOpen] = useState(false);
-  const [query, setQuery] = useState('');
-  const [llmSaving, setLlmSaving] = useState(false);
-  const [llmError, setLlmError] = useState('');
-  const paused = Boolean(db?.settings?.globalPaused);
-  const llmEnabled = db?.settings?.llmEnabled !== false;
-  const model = db?.settings?.effectiveModel || db?.settings?.model || '未设置';
-  const qq = useQQ();
-  const online = oneBot?.accountOnline !== false && Boolean(oneBot?.connected || oneBot?.transportConnected);
-  const isPrimary = PRIMARY.some((item) => item.id === page);
-
-  const searchResults = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    if (!needle) return [];
-    const features = SEARCH_FEATURES
-      .filter((item) => (item.label + ' ' + item.keys).toLowerCase().includes(needle))
-      .map((item) => ({ label: item.label, page: item.page, kind: item.kind }));
-    const groups = (db?.groups || [])
-      .filter((group) => String(group.groupId).includes(needle) || String(group.name || '').toLowerCase().includes(needle))
-      .map((group) => ({ label: group.name || group.groupId, page: 'groups', kind: '群聊' }));
-    return features.slice(0, 6).concat(groups.slice(0, 4)).slice(0, 10);
-  }, [query, db]);
-
-  useEffect(() => {
-    setMoreOpen(false);
-    setQuery('');
-    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
-  }, [page]);
-
-  // 波纹只等状态真的变了再放：点击时记一笔，paused 变化后用 effect 触发；
-  // 接口失败时 paused 不变，波纹不会出现。
-  const pauseRef = useRef(null);
-  const ripplePending = useRef(null);
-  useEffect(() => {
-    document.body.classList.toggle('is-paused', paused);
-    if (!ripplePending.current) return;
-    window.clearTimeout(ripplePending.current);
-    ripplePending.current = null;
-    pulseButton(pauseRef.current, paused ? 'amber' : 'pink');
-  }, [paused]);
-
-  // 原型里「全部停止 / 一键启动 / 启动」这些按钮点击时也有波纹。
-  useEffect(() => {
-    const onClick = (event) => {
-      const button = event.target instanceof Element ? event.target.closest('#view button') : null;
-      if (!button) return;
-      const palette = paletteForButton(button.textContent.trim());
-      if (palette) pulseButton(button, palette);
-    };
-    document.addEventListener('click', onClick);
-    return () => document.removeEventListener('click', onClick);
-  }, []);
-
-  useEffect(() => {
-    if (!moreOpen) return undefined;
-    const close = (event) => {
-      const target = event.target;
-      if (target instanceof Element && (target.closest('#moreMenu') || target.closest('#moreBtn'))) return;
-      setMoreOpen(false);
-    };
-    document.addEventListener('click', close);
-    return () => document.removeEventListener('click', close);
-  }, [moreOpen]);
-
-  const navigate = (id) => {
-    onNavigate(id);
-    setMoreOpen(false);
-    setQuery('');
-  };
-
-  const toggleLlm = async () => {
-    setLlmSaving(true);
-    setLlmError('');
+const preferences = (id) => 'wuxin.desktop.' + id;
+function usePreference(id, fallback) {
+  const [value, update] = useState(() => {
     try {
-      await onLlmToggle();
-    } catch (error) {
-      setLlmError(error?.message || String(error));
-    } finally {
-      setLlmSaving(false);
+      const stored = JSON.parse(localStorage.getItem(preferences(id)));
+      if (id === 'theme') return ['light', 'dark'].includes(stored) ? stored : fallback;
+      return typeof stored === 'boolean' ? stored : fallback;
+    } catch {
+      return fallback;
     }
-  };
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(preferences(id), JSON.stringify(value));
+    } catch {
+      /* A locked-down browser can still use this window's preferences. */
+    }
+  }, [id, value]);
+  return [value, update];
+}
 
-  return <>
-    <header className="topbar">
+function Side() {
+  const { page, go, setOverlay, theme, setTheme, setCollapsed } = useConsole();
+  return (
+    <aside>
       <div className="brand">
-        <img className="brand-puck brand-logo" src="./icon.png" width="40" height="40" alt="" aria-hidden="true" />
-        <span className="brand-name">WuxinBot</span>
-        <span className="brand-tag">control</span>
-      </div>
-      <nav className="tabs" id="tabs" aria-label="主导航">
-        {PRIMARY.map((item) => <button
-          key={item.id}
-          type="button"
-          className={'tab' + (page === item.id ? ' is-active' : '')}
-          data-page={item.id}
-          onClick={() => navigate(item.id)}
-        >{item.label}</button>)}
+        <button onClick={() => go('overview')} title="WuxinBot">
+          <img src="./icon.png" alt="" />
+          <span>WuxinBot</span>
+        </button>
         <button
-          type="button"
-          className={'tab' + (!isPrimary ? ' is-active' : '')}
-          id="moreBtn"
-          data-page="__more"
-          aria-expanded={moreOpen}
-          onClick={() => setMoreOpen((value) => !value)}
-        >更多 <span className="caret">▾</span></button>
+          className="iconbtn fold"
+          title="收起导航"
+          aria-label="收起导航"
+          onClick={() => setCollapsed(true)}
+        >
+          <PanelLeft size={17} />
+        </button>
+      </div>
+      <button
+        className="search"
+        aria-label="快速搜索"
+        title="快速搜索"
+        onClick={() => setOverlay({ type: 'search' })}
+      >
+        <Search size={16} />
+        <span>搜索</span>
+        <kbd>Ctrl K</kbd>
+      </button>
+      <button
+        className="directory"
+        title="全部功能"
+        aria-label="全部功能"
+        onClick={() => setOverlay({ type: 'catalog' })}
+      >
+        <Layers size={16} />
+        <span>全部功能</span>
+        <small>{entries.length - 1}</small>
+      </button>
+      <nav className="navscroll" aria-label="页面导航">
+        {page !== 'settings' && <Glide selected={page} match="button[aria-current=page]" />}
+        {nav.map(([name, items]) => (
+          <section key={name}>
+            <div className="section-name">{name}</div>
+            {items.map(([id, label, I]) => (
+              <button
+                key={id}
+                title={label}
+                aria-label={label}
+                data-nav={id}
+                data-page={id}
+                className="navrow"
+                aria-current={page === id ? 'page' : undefined}
+                onClick={() => go(id)}
+              >
+                <I size={18} />
+                <span>{label}</span>
+              </button>
+            ))}
+          </section>
+        ))}
       </nav>
-      <div className="shell-search">
-        <svg className="shell-search__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-          <circle cx="6.9" cy="6.9" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
-          <line x1="10.3" y1="10.3" x2="13.8" y2="13.8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-        </svg>
-        <input
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="搜索页面、功能、群、成员"
-          aria-label="全局搜索"
-        />
-        {query.trim() && <div className="shell-results is-open">
-          {searchResults.length
-            ? searchResults.map((item) => <button key={item.kind + item.label + item.page} type="button" onClick={() => navigate(item.page)}>
-              <span>{item.label}</span><small>{item.kind} · {item.page}</small>
-            </button>)
-            : <button type="button" disabled><span>没有找到「{query}」</span><small>试试 备份 / 进程 / 查人</small></button>}
-        </div>}
-      </div>
-      <div className="topbar-right">
-        {qq ? <QQStatus /> : <span className="status-dot" title={online ? 'OneBot 在线' : 'OneBot 未连接'} style={{ background: online ? 'var(--mint)' : 'var(--amber)' }} />}
-        <span className="status-text" title={paused ? '已暂停' : model}>{paused ? '已暂停' : qq ? model : (online ? '已连接 · ' : '未连接 · ') + model}</span>
+      <div className="sidefoot">
         <button
-          type="button"
+          className="navrow"
+          data-nav="settings"
+          aria-current={page === 'settings' ? 'page' : undefined}
+          title="偏好设置"
+          aria-label="偏好设置"
+          onClick={() => go('settings')}
+        >
+          <Settings size={18} />
+          <span>偏好设置</span>
+        </button>
+        <div className="themes">
+          <Glide selected={theme} />
+          <button aria-label="浅色" aria-pressed={theme === 'light'} onClick={() => setTheme('light')}>
+            <Sun size={15} />
+            <span>浅色</span>
+          </button>
+          <button aria-label="深色" aria-pressed={theme === 'dark'} onClick={() => setTheme('dark')}>
+            <Moon size={15} />
+            <span>深色</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+  );
+}
+
+function Header() {
+  const {
+    page,
+    full,
+    go,
+    initial,
+    model,
+    energy,
+    llm,
+    paused,
+    collapsed,
+    setCollapsed,
+    saveFlag,
+    busy,
+    qq,
+    db,
+    oneBot,
+  } = useConsole();
+  const online = oneBot?.accountOnline !== false && (oneBot?.connected || oneBot?.transportConnected);
+  const savingLabel = energy ? '节能模式：已开启' : '开启节能模式';
+  const today = new Date();
+  return (
+    <header className="top">
+      {collapsed && (
+        <button className="iconbtn uncollapse" aria-label="展开导航" onClick={() => setCollapsed(false)}>
+          <PanelLeftOpen size={19} />
+        </button>
+      )}
+      <h1 key={page}>{entries.find((item) => item[0] === page)?.[1]}</h1>
+      {page === 'overview' && (
+        <span className="date">
+          {today.getMonth() + 1} 月 {today.getDate()} 日
+          <span>{today.toLocaleDateString('zh-CN', { weekday: 'long' })}</span>
+        </span>
+      )}
+      {quickIds.includes(page) && (
+        <div className="detailSwitch">
+          <Tabs
+            options={[
+              [false, '速览'],
+              [true, '完整功能'],
+            ]}
+            value={full}
+            set={(v) => go(page, initial, v)}
+            aria="页面视图"
+          />
+        </div>
+      )}
+      <div className="controls topbar-right">
+        {qq ? (
+          <QQStatus />
+        ) : (
+          <span className="web-model" title={model}>
+            {online ? '已连接' : '未连接'} · {model}
+          </span>
+        )}
+        <button
+          className="energy"
+          disabled={busy}
+          aria-label={full && page === 'overview' ? '切换节能模式' : savingLabel}
+          aria-pressed={energy}
+          title={energy ? '关闭节能模式' : '开启节能模式'}
+          onClick={() => saveFlag('tokenSavingMode', !energy)}
+        >
+          <Leaf size={16} />
+          <span>{energy ? '节能中' : '节能'}</span>
+        </button>
+        <button
           id="llmToggleBtn"
-          className={'btn ' + (llmEnabled ? 'btn-ghost' : 'btn-primary')}
+          className="master"
+          disabled={busy}
           aria-label="全局 LLM"
-          aria-pressed={llmEnabled}
-          title={llmEnabled ? '关闭聊天、生图和后台模型任务' : '开启聊天、生图和后台模型任务'}
-          disabled={llmSaving}
-          onClick={toggleLlm}
-        >{llmSaving ? '保存中…' : llmEnabled ? 'LLM 开启' : 'LLM 关闭'}</button>
+          aria-pressed={llm}
+          title={llm ? '关闭聊天、生图和后台模型任务' : '开启聊天、生图和后台模型任务'}
+          onClick={() => saveFlag('llmEnabled', !llm)}
+        >
+          LLM {llm ? '开启' : '关闭'}
+          <span className="switch" aria-checked={llm} aria-hidden="true">
+            <i />
+          </span>
+        </button>
+        <span className="vr" />
         <button
-          type="button"
-          ref={pauseRef}
-          className={'btn ' + (paused ? 'btn-primary' : 'btn-ghost')}
           id="pauseBtn"
-          onClick={() => {
-            // 记一笔待触发的波纹；状态没变（请求失败）就不会放。
-            ripplePending.current = window.setTimeout(() => { ripplePending.current = null; }, 4000);
-            onPauseToggle();
-          }}
-        >{paused ? '恢复' : '暂停'}</button>
-        {qq ? <QQAvatarButton /> : <span title={`Pippi · 机器人自身（QQ ${db?.settings?.selfQq || '未配置'}）`}>
-          <Avatar name="Pippi" src={userAvatarUrl(db?.settings?.selfQq)} size={30} />
-        </span>}
+          className={'btn pause' + (paused ? ' accent' : '')}
+          disabled={busy}
+          onClick={() => saveFlag('globalPaused', !paused)}
+        >
+          {paused ? '恢复' : '暂停'}
+        </button>
+        {qq ? (
+          <QQAvatarButton />
+        ) : (
+          <button className="web-account" title="集成设置" onClick={() => go('integrations')}>
+            <Avatar name="Pippi" src={userAvatarUrl(db.settings.selfQq)} size={30} />
+          </button>
+        )}
       </div>
-      {moreOpen && <div className="more-menu" id="moreMenu">
-        {MORE_GROUPS.map((group) => <div key={group.title}>
-          <h4>{group.title}</h4>
-          {group.items.map((item) => <button
-            key={item.id}
-            type="button"
-            data-page={item.id}
-            className={page === item.id ? 'is-active' : undefined}
-            onClick={() => navigate(item.id)}
-          >{item.label}</button>)}
-        </div>)}
-      </div>}
     </header>
-    <main id="view" className="view">
-      <QQBanner />
-      {llmError && <div className="osu-inline-warning" role="alert">LLM 开关保存失败，{llmError}</div>}
-      {children}
-    </main>
-  </>;
+  );
+}
+
+function Catalogue() {
+  const { go, setOverlay } = useConsole(),
+    [q, type] = useState('');
+  const list = entries.filter(
+    ([id]) =>
+      id !== 'settings' &&
+      [...index[id], ...searches.filter((t) => t.page === id).map((t) => t.keys)]
+        .join(' ')
+        .toLowerCase()
+        .includes(q.trim().toLowerCase())
+  );
+  return (
+    <Drawer title="全部功能" wide close={() => setOverlay(null)}>
+      <SearchField autoFocus value={q} onChange={type} placeholder="找功能，例如沙盒、群画像、备份" />
+      <div className="catalogue">
+        {list.map(([id, label, Icon]) => (
+          <button key={id} data-open={id} onClick={() => go(id, {}, true)}>
+            <Icon size={19} />
+            <span>
+              <strong>{label}</strong>
+              <small>{index[id][1]}</small>
+            </span>
+            <ChevronRight size={16} />
+          </button>
+        ))}
+      </div>
+      {!list.length && <Empty />}
+    </Drawer>
+  );
+}
+
+function SearchPanel() {
+  const { go, db, setOverlay, openQQ } = useConsole();
+  const [term, type] = useState('');
+  const needle = term.trim().toLowerCase();
+  const hits = (...parts) => parts.join(' ').toLowerCase().includes(needle);
+  const choices = [];
+  const append = (label, category, icon, open, keys = '') => {
+    if (hits(label, keys)) choices.push({ label, category, icon, open });
+  };
+  for (const [page, targets] of Object.entries(tabs)) {
+    for (const [tab, label] of Object.entries(targets))
+      append(label, index[page][0], Layers, () => go(page, { tab }, true));
+  }
+  for (const [page, name, icon] of entries) {
+    const item = searches.find((f) => f.page === page && f.kind === '页面');
+    append(
+      name,
+      '页面',
+      icon,
+      () => go(page, {}, true),
+      [item?.label, item?.keys, index[page]?.[1]].join(' ')
+    );
+  }
+  for (const item of searches.filter((f) => f.kind === '功能'))
+    append(item.label, '功能', Layers, () => go(item.page, {}, true), item.keys);
+  append('QQ 登录', '账号', LogIn, openQQ, 'NapCat 扫码 掉线');
+  append('Token 用量', '总览', LayoutDashboard, () => go('overview'), '7 天 30 天 本月 总用量');
+  append('节能模式', '设置', Leaf, () => go('overview'));
+  if (needle) {
+    for (const group of db.groups || [])
+      append(
+        group.name || group.groupId,
+        '群聊',
+        UsersRound,
+        () => go('groups', { groupId: group.groupId }, true),
+        group.groupId
+      );
+    for (const member of db.users || [])
+      append(
+        member.nickname || member.userId,
+        '成员',
+        UserRound,
+        () => go('members', member, true),
+        member.userId
+      );
+    for (const m of [...(db.messages || [])].reverse()) {
+      if (!m.requestId || !visibleMessage(m, db.settings)) continue;
+      if (hits(m.content, m.nickname))
+        append(
+          (m.nickname || '消息') + ' · ' + String(m.content || '').slice(0, 60),
+          '消息',
+          MessageCircle,
+          () => go('agent', { requestId: m.requestId }, true),
+          needle
+        );
+    }
+  }
+  const results = choices.sort((a, b) => Number(b.label === term) - Number(a.label === term)).slice(0, 50);
+  return (
+    <Drawer title="搜索" compact close={() => setOverlay(null)}>
+      <div
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing && results[0]) {
+            e.preventDefault();
+            results[0].open();
+          }
+        }}
+      >
+        <SearchField autoFocus value={term} onChange={type} placeholder="搜索功能、群聊、成员和最近消息" />
+      </div>
+      <div className="searchlist">
+        {results.map(({ label, category, icon: Icon, open }, i) => (
+          <button key={i} onClick={open}>
+            <Icon size={17} />
+            <strong>{label}</strong>
+            <small>{category}</small>
+          </button>
+        ))}
+        {!results.length && <Empty />}
+      </div>
+    </Drawer>
+  );
+}
+
+export function AppShell({
+  page,
+  initial = {},
+  full = false,
+  onNavigate,
+  db,
+  oneBot,
+  saveSettings,
+  refreshState,
+  onPauseToggle,
+  onLlmToggle,
+  children,
+  quick,
+  panels,
+  warning,
+}) {
+  const [theme, applyTheme] = usePreference('theme', 'dark');
+  const [motion, setMotion] = usePreference('motion', true);
+  const [collapsed, setCollapsed] = usePreference('collapsed', false);
+  const [overlay, setOverlay] = useState(null);
+  const [draft, setDraft] = useState({});
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const timer = useRef(null);
+  const main = useRef(null);
+  const qq = useQQ();
+  const { globalPaused: paused, tokenSavingMode: energy, effectiveModel, model } = db.settings;
+  useControlMotion(motion);
+  const go = (id, options = {}, detail = false) => {
+    setOverlay(null);
+    onNavigate(id, options, detail);
+  };
+  const openQQ = () => {
+    setOverlay(null);
+    if (qq) qq.show();
+    else go('integrations');
+  };
+  function toast(message) {
+    setNotice(message);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setNotice(''), 2600);
+  }
+  useEffect(() => {
+    function keys(e) {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.key.toLowerCase() === 'k' &&
+        !document.querySelector('dialog[open],.modal-root,.drawer-root')
+      ) {
+        e.preventDefault();
+        setOverlay({ type: 'search' });
+      }
+    }
+    document.addEventListener('keydown', keys);
+    return () => {
+      document.removeEventListener('keydown', keys);
+      clearTimeout(timer.current);
+    };
+  }, []);
+  useEffect(() => {
+    const nav = document.querySelector('.navscroll');
+    if (nav && page === 'overview') nav.scrollTop = 0;
+    else nav?.querySelector('[aria-current=page]')?.scrollIntoView({ block: 'nearest' });
+    main.current?.scrollTo(0, 0);
+  }, [page, full, initial]);
+  async function saveFlag(key, value) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      if (key === 'globalPaused') await onPauseToggle();
+      else if (key === 'llmEnabled') await onLlmToggle();
+      else await saveSettings({ [key]: value });
+    } catch (err) {
+      const label = { globalPaused: '暂停状态', llmEnabled: 'LLM 开关', tokenSavingMode: '节能模式' }[key];
+      setError(label + '保存失败，' + err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const context = {
+    page,
+    initial,
+    full,
+    db,
+    oneBot,
+    go,
+    refreshState,
+    saveSettings,
+    saveFlag,
+    busy,
+    paused,
+    energy,
+    llm: db.settings.llmEnabled !== false,
+    model: effectiveModel || model || '未设置',
+    qq,
+    openQQ,
+    theme,
+    setTheme: (next) => changeTheme(next, theme, applyTheme),
+    motion,
+    setMotion,
+    collapsed,
+    setCollapsed,
+    overlay,
+    setOverlay,
+    toast,
+    error,
+    draft,
+    setDraft,
+  };
+  return (
+    <ConsoleContext.Provider value={context}>
+      <div className={'app wx-app ' + theme + (collapsed ? ' collapsed' : '')} data-theme={theme}>
+        <Side />
+        <div className="workspace">
+          <Header />
+          <main ref={main}>
+            <QQBanner />
+            {warning}
+            {error && !overlay && (
+              <div className="warning" role="alert">
+                {error}
+                <button onClick={() => setError('')}>关闭</button>
+              </div>
+            )}
+            {full ? (
+              <div id="view" className="view wx-detail" data-view={page}>
+                {children}
+              </div>
+            ) : (
+              quick
+            )}
+          </main>
+        </div>
+        {overlay?.type === 'catalog' && <Catalogue />}
+        {overlay?.type === 'search' && <SearchPanel />}
+        {panels}
+        {notice && (
+          <div className="toast" role="status">
+            {notice}
+          </div>
+        )}
+      </div>
+    </ConsoleContext.Provider>
+  );
 }

@@ -81,4 +81,27 @@ try {
       `LLM and pause controls must fit at ${width}px`);
   }
   console.log('PASS global LLM toggle: default on, save and recover, global pause and connection preserved');
+
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await page.getByRole('button', { name: '全部功能' }).click();
+  assert.equal(await page.locator('[data-open]').count(), 18);
+  await page.locator('[data-open="groups"]').click();
+  await page.locator('#view[data-view="groups"]').waitFor();
+  await page.getByRole('button', { name: '速览', exact: true }).click();
+  await page.getByText('群聊列表').waitFor();
+  await page.keyboard.press('Control+k');
+  await page.locator('dialog input').fill('群画像自动更新');
+  await page.keyboard.press('Enter');
+  await page.locator('#view[data-view="groups"]').waitFor();
+  await page.locator('[data-nav="overview"]').click();
+  await page.locator('[data-node="connection"]').click();
+  await page.getByRole('dialog', { name: 'OneBot 连接' }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('dialog').waitFor({ state: 'detached' });
+  await page.locator('.sidefoot [aria-label="浅色"]').click();
+  await page.locator('.wx-app.light').waitFor();
+  await page.reload();
+  await page.locator('.wx-app.light').waitFor();
+  assert.deepEqual(errors, []);
+  console.log('PASS all-pages directory, quick view, keyboard search, connection dialog and theme persistence');
 } finally { await browser?.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }

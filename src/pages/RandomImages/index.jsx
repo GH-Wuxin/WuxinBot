@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { usePollingResource } from '../../app/polling.js';
+import { groupSettings } from '../../lib/groupSettings.js';
 import { api, apiUrl } from '../../lib/api.js';
 import { RefreshButton } from '../../components/ui/RefreshButton.jsx';
 
@@ -48,13 +49,17 @@ export function RandomImagesPage({ db, refreshState, saveSettings }) {
     : allGroups;
   const toggleAll = async (next) => {
     setBulkPending(true);
+    setOperationError('');
+    let latest;
     try {
       for (const group of visibleGroups) {
         if ((group.randomImageEnabled === true) === next) continue;
-        await api('/api/groups', { method: 'POST', body: { groupId: group.groupId, randomImageEnabled: next } });
+        latest = await api('/api/groups', { method: 'POST', body: groupSettings(group, { randomImageEnabled: next }) });
       }
-      await refreshState();
+    } catch (error) {
+      setOperationError(error?.message || String(error));
     } finally {
+      if (latest) await refreshState(latest);
       setBulkPending(false);
     }
   };
@@ -96,16 +101,7 @@ export function RandomImagesPage({ db, refreshState, saveSettings }) {
       const response = await api('/api/groups', {
         method: 'POST',
         timeoutMs: 15000,
-        body: {
-          groupId,
-          name: group.name || groupId,
-          enabled: Boolean(group.enabled),
-          mode: group.mode || 'mention',
-          maxPerHour: Number(group.maxPerHour || 20),
-          cooldownSec: Number(group.cooldownSec || 30),
-          randomImageEnabled: patch.randomImageEnabled ?? group.randomImageEnabled === true,
-          randomImageRate: patch.randomImageRate ?? (group.randomImageRate === 'low' ? 'low' : 'standard'),
-        },
+        body: groupSettings(group, patch),
       });
       const savedGroup = response?.db?.groups?.find((item) => String(item.groupId) === groupId);
       if (!savedGroup || !Object.prototype.hasOwnProperty.call(savedGroup, 'randomImageEnabled')) {

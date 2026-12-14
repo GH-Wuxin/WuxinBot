@@ -1,15 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Activity, Bot, Boxes, ChevronRight, FlaskConical, ImagePlus, RefreshCw, RotateCcw, Send, Square, X } from 'lucide-react';
 import { api } from '../../lib/api.js';
-import { Button, Panel, Tabs, Tag, Stat, Empty, ErrorNote, Detail, Pager, Room, PeopleInput, RuntimeBadges, useResource, time, ms, count, origins, outcome, modes, stages, actions } from './shared.jsx';
+import { Button, Panel, Tabs, Tag, Stat, Empty, ErrorNote, Detail, Pager, Room, PeopleInput, RuntimeBadges, useResource, time, ms, count, origins, outcome, modes, stages, actions, eventTitle } from './shared.jsx';
 
 const status={active:'处理中',sent:'已送达',partial:'部分送达',silent:'未回复',failed:'失败',completed:'已完成',history:'历史记录',unconfirmed:'待核对'};
 const tones={active:'accent',sent:'ok',failed:'warn',available:'ok',disabled:'muted',automatic:'accent',needs_permission:'warn'};
-const phase={INGRESS:'收到消息',NORMALIZE:'消息整理',GATE:'参与判断',ROUTER:'工具选择',PROMPT:'构建上下文',TOOL:'工具',MODEL:'模型',REPLY:'组织回复',SEND:'发送',COMPLETE:'结束',ERROR:'异常',KB:'知识库'};
-const steps={onebot_message_received:'收到消息',reply_gate_decided:'检查参与条件',execution_path_selected:'本轮开放的工具',prompt_built:'组织上下文',model_call_started:'请求模型',model_call_completed:'模型返回',model_call_failed:'模型请求失败',tool_call_started:'开始调用',tool_call_completed:'工具返回',tool_call_failed:'工具失败',tool_phase_switched:'开放发图工具',tool_batch_parallel:'并行查询',tool_evidence_returned_to_model:'交给模型的结果',bubble_receipt:'消息回执',card_delivered:'已提前发送图片',request_completed:'本轮结束',request_failed:'本轮失败',social_reflection_committed:'后台关系整理',sandbox_command_skipped:'沙盒跳过外部指令'};
 const roomName=(db,id)=>id==='private'?'Owner 私聊':db.groups.find(g=>String(g.groupId)===String(id))?.name||id;
-steps.memory_update_committed='后台记忆整理';
-steps.partial_delivery='部分消息已送达';
 const states={available:'可用',disabled:'未开启',automatic:'自动运行',command_only:'指令',needs_permission:'权限不足',needs_binding:'需绑定',unknown:'待确认'};
 
 function RunDetails({run,compact=false}){
@@ -38,7 +34,7 @@ function RunDetails({run,compact=false}){
       <div className="pc-line">{events.map(e=><details key={e.id}>
         <summary><span className={'pc-dot '+(e.status==='error'||e.status==='failed'?'warn':'')}/>
           <small>+{ms(Math.max(0,Date.parse(e.at)-Date.parse(run.at)))}</small>
-          <span>{steps[e.name]||phase[e.phase]||e.phase} {e.data?.toolName||''}</span>
+          <span>{eventTitle(e)} {e.data?.toolName||''}</span>
           <small>{e.durationMs!=null?ms(e.durationMs):e.status}</small></summary>
         <pre>{JSON.stringify({event:e.name,...e.data},null,2)}</pre>
       </details>)}</div>
@@ -251,7 +247,7 @@ function Sandbox({db,replay}){
 }
 
 export function AgentPage({db,initial={},onNavigate}){
-  const [tab,setTab]=useState(initial.tab==='tools'?'tools':'runs'),[replay,start]=useState(null),[version,bump]=useState(0);
+  const [tab,setTab]=useState(['tools','sandbox'].includes(initial.tab)?initial.tab:'runs'),[replay,start]=useState(null),[version,bump]=useState(0);
   return <div className="pc">
     <div className="pc-heading"><div><h1>Agent</h1><p>从一条消息查看判断、工具调用和实际送达情况。</p></div><RuntimeBadges settings={db.settings}/></div>
     <Tabs items={[[ 'runs','运行记录',Activity],['sandbox','对话沙盒',FlaskConical],['tools','功能与工具',Boxes]]} value={tab} onChange={setTab}/>

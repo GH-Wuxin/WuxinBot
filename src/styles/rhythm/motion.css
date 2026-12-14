@@ -1,0 +1,138 @@
+@scope (#root) to (#view, .runtime-standalone, .boot, .qq-dialog, .qq-banner, .qq-avatar-button, .qq-status, .web-account) {
+  /* Compositor feedback is separate from the actions: a new input can always win. */
+  aside,.seg,.themes { isolation: isolate; position: relative; }
+  .glide {
+    display: block;
+    position: absolute;
+    pointer-events: none;
+    transform-origin: top left;
+    inset: auto;
+    border-radius: 999px;
+    z-index: -1;
+    opacity: 0;
+  }
+  .glide[data-ready] { opacity: 1; }
+  .navscroll>.glide { background: linear-gradient(110deg,#db377e,#f35f9e 62%,#f778ae); box-shadow: 0 4px 12px #ec419b20; overflow: hidden; }
+  .dark .navscroll>.glide { background: linear-gradient(115deg,#c43477,#ec5898 61%,#f071ab); }
+  .navscroll>.glide:after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: conic-gradient(from 45deg at 50% 60%,transparent 0 180deg,#fff1 180deg 270deg,transparent 270deg),linear-gradient(30deg,transparent 50%,#fff1 50%);
+    background-size: 32px 28px;
+    mask-image: linear-gradient(to left,black,transparent 70%);
+  }
+  .app .navscroll:has(>.glide[data-ready]) .navrow[aria-current],.app .seg:has(>.glide[data-ready]) button[aria-pressed=true],.app .themes:has(>.glide[data-ready]) button[aria-pressed=true] {
+    background: transparent;
+    box-shadow: none;
+  }
+  .app .navscroll:has(>.glide[data-ready]) .navrow[aria-current]:after { display: none; }
+  .seg>.glide,.themes>.glide { background: var(--raised); box-shadow: 0 1px 3px #22233114,inset 0 0 0 .6px #2628320a; }
+  .phead .seg>.glide { background: var(--hot); box-shadow: none; }
+  .dark .phead .seg>.glide { background: #ff84b9; }
+  .press-fx { pointer-events: none; position: fixed; width: 0; height: 0; z-index: 1500; overflow: visible; contain: layout style; }
+  .pulse-ring,.fleck { position: absolute; display: block; pointer-events: none; }
+  .pulse-ring {
+    border: 1.8px solid currentColor;
+    border-radius: 100%;
+    box-shadow: 0 0 7px color-mix(in srgb,currentColor 46%,transparent),inset 0 0 5px color-mix(in srgb,currentColor 36%,transparent);
+  }
+  .fleck { height: 12px; width: 3px; left: -1.5px; top: -6px; border-radius: 3px; background: currentColor; }
+  .fleck:nth-child(even) { width: 7px; height: 7px; left: -3.5px; top: -3.5px; border-radius: 1px; background: white; }
+  @media (prefers-reduced-motion:no-preference) {
+    :root[data-motion=on] button:not(:disabled):not(.node):not(.hit):active { transform: none; }
+    .btn,.iconbtn,.energy,.more,.graphSwitch,.search,.qq,.profile button,.brand button,.seg button,.themes button,.inline,.rs-track button {
+      transition: scale 130ms var(--snap), color 135ms, background-color 155ms, translate 155ms var(--out), box-shadow 175ms, border-color 175ms, filter 140ms;
+    }
+    .btn:hover:not(:disabled),.energy:hover,.iconbtn:hover,.graphSwitch:hover,.qq:hover,.brand button:hover,.search:hover {
+      translate: 0 -1.5px;
+      scale: 1.025;
+    }
+    .btn:hover:not(:disabled) { box-shadow: 0 4px 13px #1007291c; }
+    .btn.fill:hover { box-shadow: 0 4px 15px #f7529c3e; }
+    .energy:hover svg { rotate: -14deg; }
+    .iconbtn:hover svg { rotate: -8deg; }
+    .drawerhead .iconbtn:hover svg { rotate: 90deg; }
+    .graphSwitch:hover svg { scale: 1.12; }
+    .btn:active:not(:disabled),.iconbtn:active,.energy:active,.graphSwitch:active,.qq:active,.search:active,.seg button:active,.themes button:active,.more:active,.rs-track button:active,.brand button:active,.profile button:active {
+      scale: .94;
+      translate: 0 1px;
+      transition-duration: 60ms;
+      filter: brightness(1.13);
+    }
+    .btn svg,.more svg,.qq>svg,.energy svg,.iconbtn svg,.graphSwitch svg,.inline svg,.roomicon,.navrow>svg,.reply>svg,.profile svg,.roomrow strong,.navrow>span,.rs-index,.stats span svg {
+      transition: translate 210ms var(--out),scale 210ms var(--snap),rotate 235ms var(--snap),color 140ms,opacity 160ms;
+    }
+    .navrow>span { transition-delay: 15ms; }
+    .navrow:not([aria-current]):hover>svg,.navrow:not([aria-current]):hover>span { translate: 3px 0; }
+    .navrow:not([aria-current]):hover>svg { color: var(--accent); scale: 1.08; }
+    .navrow:active>svg,.rs-track button:active .rs-index { scale: .85; }
+    .navrow[aria-current]>svg { animation: nav-tap 280ms var(--out); }
+    .navrow { transition: color .135s,background-color .15s; }
+    .qq:hover>svg { translate: 0 2px; }
+    .qq .qpic img { transition: box-shadow .18s,rotate 230ms var(--snap); }
+    .more:hover svg,.profile button:hover svg,.reply:hover>svg { translate: 3px 0; color: var(--accent); }
+    .btn:hover svg:last-child:not(:first-child),.inline:hover svg { translate: 2px -1px; }
+    .roomrow>button:first-child:hover .roomicon,.reply:hover .roomicon { scale: 1.075; rotate: -5deg; }
+    .roomrow button:first-child:hover strong { translate: 2px 0; }
+    .stats button:hover span svg { translate: 0 -1px; scale: 1.12; }
+    .stats button b { transition: color .16s,translate 200ms var(--out); }
+    .stats button:hover b { translate: 0 -1.5px; }
+    .stats button:active b { translate: 0 .5px; }
+    .switch { transition: background-color .13s ease-out, box-shadow .16s, scale .1s var(--snap); }
+    .switch:hover { box-shadow: 0 0 0 5px color-mix(in srgb,var(--toggle) 22%,transparent); }
+    .switch[aria-checked=true]:hover { box-shadow: 0 0 0 5px color-mix(in srgb,var(--hot) 16%,transparent); }
+    .switch i { transition: transform .23s cubic-bezier(.22,.96,.36,1.32),scale .14s var(--snap),background-color .12s; }
+    .switch:active i { scale: 1.3 .89; transform-origin: left; }
+    .switch:active[aria-checked=true] i { transform-origin: right; }
+    .switch:active { scale: .94; }
+    .app .node:active:not(:disabled) { transform: translate(-50%,-50%); }
+    .node .disc { transition: filter .16s,box-shadow .2s,transform 210ms var(--snap); }
+    .node:is(:hover,:focus-visible) .disc {
+      filter: brightness(1.08);
+      transform: scale(1.085);
+      box-shadow: 0 0 0 2px #ffffff28,0 0 23px color-mix(in srgb,var(--edge) 80%,transparent),inset 0 -4px 4px #60263b1d;
+    }
+    .node:is(:hover,:focus-visible):before { transform: scale(.89); opacity: .95; }
+    .node:is(:hover,:focus-visible):after { animation: approach 450ms var(--out) both; }
+    .node:active .disc { transform: scale(.88); filter: brightness(1.24); transition-duration: 65ms; }
+    .node:active:before { transform: scale(.74); transition-duration: 70ms; }
+    .node .node-label { transition: translate 200ms var(--out); }
+    .node:hover .node-label,.node:focus-visible .node-label { translate: 0 2px; }
+    .node:hover .node-label b,.node:focus-visible .node-label b { text-decoration: none; }
+    .track-inner:hover .ribbon g[opacity="1"] [stroke-dasharray] { animation: trace 650ms var(--out) both; }
+    .app .node .disc span { animation: score .28s var(--out); }
+    .point { transition: left 100ms var(--out),top 100ms var(--out); }
+    .chartSurface svg rect {
+      transform-origin: center bottom;
+      transform-box: fill-box;
+      animation: level .32s var(--out) both;
+      animation-delay: calc(var(--order) * 110ms);
+      transition: opacity 80ms;
+    }
+    .trend { animation: level .38s var(--out); transform-origin: center bottom; transform-box: fill-box; }
+    .quantity,.lifetime,.warning { animation: incoming 230ms var(--out); }
+    .tip { animation: tip-fade 115ms var(--out); }
+    .top h1 { animation: heading 200ms var(--out); }
+    .top h1:before { transform-origin: bottom; animation: slash 220ms var(--out); }
+    main>:is(.panel,.agent,.gallery),main>.stack>:not(.warning) { animation: incoming 260ms var(--out) both; }
+    main>.stack>:nth-child(2) { animation-delay: 32ms; }
+    main>.stack>:nth-child(3) { animation-delay: 56ms; }
+    .gallery button img { transition: scale 260ms var(--out); }
+    .gallery button:hover img { scale: 1.06; }
+    .inspect .chat,.inspect .info,.inspect .steps { animation: incoming 235ms var(--out) both; }
+    .inspect .step { animation: heading 235ms var(--out) both; }
+    .step:nth-child(2) { animation-delay: 40ms; }
+    .step:nth-child(3) { animation-delay: 70ms; }
+    .step:nth-child(4) { animation-delay: 100ms; }
+    .popup[open] { animation: open-pop 260ms var(--out) both; }
+    .drawer[open] { animation: open-drawer 270ms var(--out) both; }
+    dialog[open]::backdrop { animation: veil .24s ease-out both; }
+    dialog[data-leaving] { pointer-events: none; }
+    dialog[data-leaving]::backdrop { animation: veil .13s ease-out reverse both; }
+    .drawer .chat .mine { animation: incoming 265ms var(--out) 75ms both; }
+    .toast { animation: toastIn .25s var(--snap) both; }
+    .toast svg { animation: score 260ms var(--snap); }
+    .diag .statusGlyph,.qqintro img { animation: stamp 320ms var(--snap) 40ms both; }
+  }
+}

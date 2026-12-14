@@ -1,0 +1,162 @@
+@scope (#root) to (#view, .runtime-standalone, .boot, .qq-dialog, .qq-banner, .qq-avatar-button, .qq-status, .web-account) {
+  aside { scrollbar-width: thin; scrollbar-color: var(--rule) transparent; }
+  aside .navrow { height: 35px; margin: 1px 0; font-size: 13px; }
+  aside .navrow svg { width: 17px; }
+  aside .section-name { margin: 14px 12px 5px; line-height: 17px; }
+  .directory {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-height: 32px;
+    font-size: 13px;
+    color: var(--accent);
+    padding: 0 13px;
+    margin-top: 9px;
+    font-weight: 600;
+    border-radius: 26px;
+  }
+  .directory:hover { background: var(--rose); }
+  .directory small { margin-left: auto; font: 600 11px var(--num); padding: 1px 7px; border: 1px solid var(--rule); border-radius: 20px; }
+  .collapsed .directory span,.collapsed .directory small { display: none; }
+  .collapsed .directory { justify-content: center; padding: 0; }
+  .detailSwitch { margin-left: 4px; }
+  .detailSwitch button { padding: 6px 13px; }
+  .catalogue { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 18px 0; }
+  .catalogue button {
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+    padding: 14px;
+    text-align: left;
+    border: 1px solid var(--line);
+    border-radius: 16px;
+  }
+  .catalogue button svg { color: var(--accent); margin-top: 2px; }
+  .catalogue button span { flex: 1; }
+  .catalogue button small { font-size: 12px; display: block; color: var(--sub); line-height: 1.6; margin-top: 4px; }
+  .catalogue button:hover { background: var(--soft); border-color: var(--accent); }
+  .app {
+    --shell-bg: var(--paper);
+    --shell-card: var(--panel);
+    --shell-fg: var(--text);
+    --shell-weak: var(--soft);
+    --shell-line: var(--line);
+    --shell-display: var(--num);
+    min-width: 0;
+  }
+  #demoAccount { z-index: 1000; position: fixed; inset: 0; }
+  @media (max-width:1210px) {
+    .top .date { display: none; }
+    .top { gap: 10px; }
+    .top .controls { gap: 12px; }
+  }
+  @media (max-width:900px) {
+    .catalogue { grid-template-columns: 1fr; }
+    .detailSwitch button { font-size: 12px; padding: 4px 8px; }
+    .top .controls { gap: 7px; }
+  }
+  @media (max-width:740px) {
+    .detailSwitch { margin: 0; }
+    .top .detailSwitch button[aria-pressed=true] { display: none; }
+    .top .detailSwitch .glide { display: none; }
+    .top .detailSwitch button { color: var(--accent); }
+    .top h1 { font-size: 16px; }
+  }
+  @media (max-width:520px) {
+    .top { gap: 6px; }
+    .top .detailSwitch button { font-size: 11px; padding: 5px; }
+    .top .detailSwitch .seg { padding: 0; }
+    .top h1 { font-size: 14px; }
+  }
+  @media (max-width:1040px) {
+    .directory span,.directory small { display: none; }
+    .directory { justify-content: center; padding: 0; }
+  }
+  aside .brand,aside .search,aside .directory,aside .sidefoot { flex-shrink: 0; }
+  aside .sidefoot { padding-bottom: 10px; }
+  .complete { min-width: 0; }
+  .app>aside { overflow: hidden; padding-bottom: 10px; }
+  .navscroll {
+    position: relative;
+    isolation: isolate;
+    min-height: 0;
+    flex: 1;
+    overflow: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--rule) transparent;
+    padding-right: 4px;
+    margin-right: -4px;
+  }
+  .navscroll .navrow { height: 34px; margin: 0; }
+  .navscroll .section-name { margin-top: 11px; margin-bottom: 3px; font-size: 11px; }
+  aside .directory { margin-top: 5px; }
+  .app>aside>.sidefoot {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 9px 0 0;
+    border-top: 1px solid var(--rule);
+    margin-top: 10px;
+    min-height: 46px;
+  }
+  .sidefoot .demo,.sidefoot .themes span:not(.glide) { display: none; }
+  .sidefoot .navrow { flex: 1; gap: 8px; height: 35px; padding: 0 10px; }
+  .sidefoot .themes { margin: 0; padding: 3px; }
+  .sidefoot .themes button { width: 26px; height: 26px; }
+  .collapsed .sidefoot { flex-direction: column; }
+  .collapsed .sidefoot .navrow { flex: none; padding: 0; }
+  @media (max-width:900px) {
+    .app>aside>.sidefoot { flex-direction: column; }
+    .sidefoot .navrow { flex: none; padding: 0; }
+    .sidefoot .themes button { width: 21px; }
+  }
+  @media (max-width:680px) {
+    .sidefoot .themes { flex-direction: column; }
+    .sidefoot .themes button { height: 24px; flex: none; }
+  }
+  @media (min-height:890px) and (max-height:960px) {
+    .navscroll .navrow { height: 32px; }
+    .navscroll .section-name { margin-top: 8px; margin-bottom: 3px; }
+  }
+  @media (max-height:830px) {
+    .navscroll .navrow { height: 32px; }
+  }
+  .directPaths { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .inspect .directPaths { margin-top: 18px; }
+  .directPaths button {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border-radius: 50px;
+    padding: 6px 14px;
+    background: var(--rose);
+    color: var(--active);
+    font-size: 13px;
+  }
+  .directPaths button:hover { background: var(--accent); color: var(--panel); }
+  @media (max-width:1279px) {
+
+  }
+  @media (min-width:1220px) {
+    dialog.drawer.wide:has(.catalogue) { width: min(1040px,85vw); max-width: 90vw; }
+    .catalogue { grid-template-columns: repeat(3,1fr); }
+    .catalogue button { min-height: 96px; }
+  }
+  @media (max-width:580px) {
+    .directPaths button { font-size: 11px; padding-inline: 7px; }
+    .directPaths { gap: 5px; }
+  }
+  @media (min-width:1041px) and (max-width:1290px) {
+    .app>aside { padding-inline: 11px; }
+    .sidefoot .navrow { padding-inline: 7px; gap: 5px; font-size: 12px; }
+    .sidefoot .themes button { width: 23px; }
+  }
+  @media (max-width:1040px) {
+    .app>aside>.sidefoot { flex-direction: column; }
+    .sidefoot .navrow { flex: none; padding: 0; }
+    .navscroll .section-name { font-size: 0; line-height: 0; margin: 10px 7px; }
+  }
+  .collapsed .navscroll .section-name { font-size: 0; line-height: 0; margin: 10px 7px; }
+  .collapsed .sidefoot .themes { flex-direction: column; }
+  .collapsed .sidefoot .themes button { flex: none; }
+}

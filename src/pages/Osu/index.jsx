@@ -20,7 +20,7 @@ function scoreLine(row) {
   return `${row.title} [${row.version}] · ${row.stars ? Number(row.stars).toFixed(2) + '★' : '?★'} · ${mods} · ${row.acc ? Number(row.acc).toFixed(2) + '%' : '?'} · ${row.max_combo}x/${row.max_combo_total || '?'}x${row.pp ? ` · ${Number(row.pp).toFixed(1)}pp` : ''}${row.weighted_pp ? `（加权 ${Number(row.weighted_pp).toFixed(1)}）` : ''}${row.rank && row.rank !== 'F' ? ` · ${row.rank}` : ''}`;
 }
 
-export function OsuPage({ db, refreshState }) {
+export function OsuPage({ initial = {}, db, refreshState }) {
   const [status, setStatus] = useState(null);
   const [loadError, setLoadError] = useState('');
   const [pending, setPending] = useState('');
@@ -28,7 +28,7 @@ export function OsuPage({ db, refreshState }) {
   const [qq, setQq] = useState('');
   const [name, setName] = useState('');
   const [searchText, setSearchText] = useState('');
-  const [drawer, setDrawer] = useState(null);
+  const [drawer, setDrawer] = useState(initial.playerId ? { osuId: initial.playerId, username: initial.username } : null);
   const [unbind, setUnbind] = useState(null);
   const statusInFlight = useRef(false);
 

@@ -10,6 +10,8 @@ import { createDemoTraces } from '../src/pages/Logs/traceFixture.js';
 import { DashboardPage } from '../src/pages/Dashboard/index.jsx';
 import { ModelsPage } from '../src/pages/Models/index.jsx';
 import { LogsPage } from '../src/pages/Logs/index.jsx';
+import { visibleMessage } from '../src/lib/consoleMessages.js';
+import { groupSettings } from '../src/lib/groupSettings.js';
 import { AppShell } from '../src/components/layout/AppShell.jsx';
 import { SegmentedControl, SettingRow, Select, Switch } from '../src/components/ui/index.jsx';
 
@@ -120,7 +122,23 @@ assert.match(shell, /id="pauseBtn"[^>]*>暂停<\/button>/);
 assert.match(render(AppShell, { page: 'overview', db: { ...db, settings: { ...db.settings, globalPaused: true } }, oneBot: {}, onNavigate: noop, onPauseToggle: noop }), /id="pauseBtn"[^>]*>恢复<\/button>/);
 assert.match(shell, /Agent/);
 assert.match(shell, /Pippi/);
-assert.match(readFileSync(new URL('../src/components/layout/AppShell.jsx', import.meta.url), 'utf8'), /id: 'runtime', label: '运行控制'/);
+const requiredPages = ['overview', 'pippi', 'agent', 'groups', 'osu', 'logs', 'randomImages', 'runtime',
+  'members', 'persona', 'memory', 'relationships', 'social', 'profileLogs', 'model', 'integrations', 'permissions', 'maintenance'];
+for (const id of requiredPages) {
+  assert.equal(shell.split('data-page="' + id + '"').length - 1, 1, 'missing or duplicate navigation entry: ' + id);
+}
+assert.ok(shell.includes('aria-label="全部功能"'));
+const room = { groupId:'12345', name:'自定义群名', enabled:true, mode:'natural', maxPerHour:83,
+  cooldownSec:0, randomImageEnabled:false, randomImageRate:'low' };
+for (const patch of [{enabled:false}, {randomImageEnabled:true}, {mode:'silent'}]) {
+  assert.deepEqual(groupSettings({...room, participation:{mode:'natural'}},patch),{...room,...patch});
+}
+const account = { selfQq: '12345', ownerQq: '23456' };
+assert.equal(visibleMessage({accountId:'34567', type:'group'},account),false);
+assert.equal(visibleMessage({type:'private', userId:'34567'},account),false);
+assert.equal(visibleMessage({type:'private', role:'assistant', peerId:'23456'},account),true);
+assert.equal(visibleMessage({type:'private', role:'assistant'},{}),false);
+console.log('PASS all 18 destinations and independent group settings including zero cooldown');
 assert.match(overview, /Token 用量/);
 assert.doesNotMatch(overview, /API 通道计费与本地 Token 是两个口径/);
 assert.doesNotMatch(overview, /标准短上下文价估算/);

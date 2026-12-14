@@ -1,0 +1,171 @@
+/* Theme for the detailed controls. */
+.wx-detail {
+  display: block;
+  color: var(--ink);
+  font: 14px/1.5 "Segoe UI Variable Text","Microsoft YaHei UI",sans-serif;
+  --bg: var(--shell-bg);
+  --panel: var(--shell-card);
+  --line: var(--shell-line);
+  --text: var(--ink);
+  --muted: var(--sub);
+  --pink: var(--accent);
+  --pink-2: var(--hot);
+  --soft: var(--shell-fg);
+  --panel-2: var(--shell-weak);
+  --raise: var(--raised);
+  --line-strong: var(--rule);
+  --mint: var(--green);
+  --amber: var(--warn);
+  --pink-soft: var(--rose);
+  --num: var(--shell-display);
+  --v2-bg: var(--bg);
+  --v2-text: var(--ink);
+  --v2-text-soft: var(--soft);
+  --v2-text-muted: var(--muted);
+  --v2-surface-1: var(--panel);
+  --v2-surface-2: var(--panel-2);
+  --v2-surface-3: var(--raise);
+  --v2-surface-hover: var(--raise);
+  --v2-border: var(--line);
+  --v2-border-strong: var(--rule);
+  --v2-accent: var(--accent);
+  --v2-accent-soft: var(--rose);
+  --v2-success: var(--green);
+  --v2-warning: var(--warn);
+  --v2-surface-selected: var(--rose);
+}
+.wx-app.light { color-scheme: light; --red: #cd254c; }
+#view.view { margin: 0; padding: 0; max-width: none; min-width: 0; }
+#view>*,.pc-grid>*,.pc-split>*,.grid>*,.card { min-width: 0; }
+#view .page-head h1,#view .pc-heading h1 { display: none; }
+#view .page-head,#view .pc-heading { align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 18px; }
+#view .page-head p,#view .pc-heading p { margin: 0; }
+#view .card,#view .pc-panel,#view .proc,#view .pc-stat,.v2-card {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 17px;
+  box-shadow: var(--shade);
+}
+#view .pc-tabs button,#view .pc-button,.btn { border-radius: 24px; }
+#view .pc-tabs button[aria-pressed=true],#view .btn-primary,.qq-dialog .btn-primary {
+  color: white;
+  background: linear-gradient(110deg,#d53980,#f15c9f);
+  border-color: transparent;
+}
+#view .pc-hero {
+  display: flex;
+  gap: 24px;
+  align-items: center;
+  min-height: 0;
+  background: var(--hero-base);
+  padding: 24px 28px;
+  border-radius: 20px;
+}
+.pulse-disc {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  width: 104px;
+  height: 104px;
+  flex: none;
+  background: linear-gradient(130deg,#ff88bf,#df397a);
+  border: 5px solid white;
+  border-radius: 100%;
+  box-shadow: 0 0 0 9px #fff2;
+}
+.pulse-disc i { height: 18px; width: 5px; border-radius: 9px; background: white; }
+.pulse-disc i:nth-child(even) { height: 35px; }
+.pulse-disc i:nth-child(3) { height: 54px; }
+#view button:not(:disabled) { transition: filter .14s,background .16s,color .16s,transform .16s,box-shadow .16s; }
+#view button:hover:not(:disabled) { filter: brightness(1.08); }
+#view button:active:not(:disabled) { transform: scale(.962); }
+#view button:focus-visible { outline: 2px solid var(--pink); outline-offset: 2px; }
+input,select,textarea { max-width: 100%; }
+pre { overflow: auto; max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
+:root[data-motion=off] * { transition: none !important; animation: none !important; }
+@media (prefers-reduced-motion:reduce) {
+  * { transition: none !important; animation: none !important; }
+}
+@media (max-width:1150px) {
+  .page-head { flex-wrap: wrap; }
+  #view .pc-grid,#view .pc-split { grid-template-columns: 1fr; }
+  #view .grid { grid-template-columns: 1fr !important; }
+}
+@media (max-width:780px) {
+  #view :is(.grid,.stats,.pc-stats,.pc-grid,.pc-split,.two-col,.cols,.split,.proc-grid,.stat-grid),#view [style*="grid-template-columns"] {
+    grid-template-columns: minmax(0,1fr) !important;
+  }
+  #view .card,.pc-panel { overflow: auto; }
+  #view .pc-hero { flex-wrap: wrap; }
+  #view .page-head>div { max-width: 100%; flex-wrap: wrap; }
+}
+#view .pc { --pc-sub: var(--sub); }
+#view .pc-tabs button { padding-inline: 13px; }
+#view .runtime-standalone { padding: 0 !important; }
+#view .pc-hero { min-height: 180px; }
+#view .pc-hero>div { position: relative; z-index: 1; }
+#view .pc-hero .pulse-disc { padding: 0; }
+#view .pc-hero h2 { font-size: 28px; }
+#view .pc-heading { margin-bottom: 0; }
+#view input,#view select,#view textarea { color: var(--ink); }
+#view .pc-hero>div:not(.pulse-disc) { padding: 0; }
+.wx-app.light .pc-hero .pc-tag { color: var(--ink); }
+.wx-app.light .pc-hero p { color: var(--soft); }
+#view .pc-stat { padding: 12px; background: var(--panel-2); border-radius: 12px; }
+#view .social-heading h1 { display: none; }
+#view .social-heading p { margin: 4px 0 0; }
+#view .hero { background: var(--hero-base); color: var(--ink); }
+#view .hero h2 em,#view .hero-eyebrow { background: none; color: var(--active); }
+#view .drawer,#view .modal,.qq-dialog { background: var(--panel); color: var(--ink); border-color: var(--line); }
+#view .drawer-close { color: var(--sub); background: var(--panel-2); border-color: var(--line); }
+#view .drawer-tabs button.is-active { color: var(--active); }
+#view .drawer-head,#view .drawer-tabs { border-color: var(--line); }
+#view .row:hover,#view .log-item:hover,.searchbar:focus-within { background: var(--panel-2); }
+#view .group-row.is-selected .row-title { color: var(--ink); }
+#view .chip--mint,.qq-dialog .chip--mint { color: var(--mint); }
+#view .chip--amber,.qq-dialog .chip--amber { color: var(--amber); }
+#view .chip--pink { color: var(--pink); }
+#view .danger .card-title { color: var(--red); }
+#view .social-page { --text-muted: var(--sub); }
+#view .pc-heading p { font-size: 13px; }
+.wx-app.light .stat-value { background: none; color: var(--ink); -webkit-text-fill-color: var(--ink); }
+.wx-app.light :is(.pc-button.primary,.pc-tabs button[aria-pressed=true]) { color: white; background: var(--accent); }
+.wx-app.light :is(.switch.is-on,.switch.is-on:hover)::after { background: white; }
+.wx-app.light .pc-tag.ok { color: var(--mint); }
+.wx-app.light .pc-tag.warn { color: var(--warn); }
+.wx-app.light input,.wx-app.light textarea,.wx-app.light select { color-scheme: light; }
+.wx-app.light .field :is(input,textarea,select),.wx-app.light .osu-inline-input {
+  background: var(--panel-2);
+  color: var(--ink);
+  border-color: var(--rule);
+}
+.wx-app.light .btn:not(.btn-primary):hover { background: var(--rose); color: var(--active); }
+.wx-app.light #view :is(.chip--mint,.pc-tag.ok) { color: #117454; }
+.wx-app.light #view .chip--amber { color: #8f5a0d; }
+.wx-app.light #view .pc-hero .pc-tag { background: #ffffffa8; }
+#view .usage-periods button,#view .seg button,#view .seg { border-radius: 24px; }
+#view .pc-hero { padding-block: 18px; }
+#view .pc-hero .pc-row { margin-block: 6px; }
+.wx-app.light #view .pc-hero .pc-button { background: var(--panel); }
+.wx-app.light .pc label { color: var(--soft); }
+.wx-app.light #view .pc-tag.accent { color: var(--active); }
+.wx-app.light #view .usage-card button[aria-pressed=true] { background: var(--rose); color: var(--active); }
+#view .pc-button.primary { font-weight: 600; }
+#view .hero::after { right: 0; }
+#view .hero { flex-wrap: wrap; }
+#view .hero-side { flex-wrap: wrap; min-width: 0; }
+#view .hero-side b { overflow-wrap: anywhere; }
+#root:has(.wx-app.light) .qq-dialog {
+  color-scheme: light;
+  --text: #272432;
+  --muted: #746b82;
+  --pink: #dc327e;
+  --panel: white;
+  --soft: #4d485c;
+  --panel-2: #f6f4f9;
+  --line: #e7e4ee;
+  --line-strong: #e3dfea;
+  --raise: #f6f4f9;
+  color: var(--text);
+}

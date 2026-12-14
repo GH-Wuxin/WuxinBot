@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { usePollingResource } from '../../app/polling.js';
+import { visibleMessage } from '../../lib/consoleMessages.js';
+import { groupSettings } from '../../lib/groupSettings.js';
 import { api } from '../../lib/api.js';
 import { Avatar, groupAvatarUrl, userAvatarUrl } from '../../components/Avatar.jsx';
 import { useQQOnline } from '../../components/QQAccount.jsx';
@@ -21,11 +23,11 @@ const timeOf = (iso) => {
 export function DashboardPage({ db, oneBot, saveSettings, refreshState, onNavigate }) {
   const [period, setPeriod] = useState('hourly24');
   const [hovered, setHovered] = useState(null);
-  const [savingEnergy, setSavingEnergy] = useState(false), [energyError, setEnergyError] = useState('');
+  const [savingEnergy, setSavingEnergy] = useState(false), [actionError, setActionError] = useState('');
   const toggleEnergy = async () => {
-    setSavingEnergy(true); setEnergyError('');
+    setSavingEnergy(true); setActionError('');
     try { await saveSettings({ tokenSavingMode: db.settings.tokenSavingMode !== true }); }
-    catch (error) { setEnergyError(error.message); }
+    catch (error) { setActionError(error.message); }
     finally { setSavingEnergy(false); }
   };
   const health = usePollingResource(() => api('/api/health'), 5000);
@@ -64,7 +66,7 @@ export function DashboardPage({ db, oneBot, saveSettings, refreshState, onNaviga
   const yesterdayTokens = Number(yesterday?.totalTokens || 0);
   const todayTokens = Number(today.totalTokens || 0);
   const tokenDelta = yesterdayTokens > 0 ? ((todayTokens - yesterdayTokens) / yesterdayTokens) * 100 : null;
-  const replies = (db.messages || []).filter((message) => message.role === 'assistant').slice(-4).reverse();
+  const replies = (db.messages || []).filter((message) => message.role === 'assistant' && visibleMessage(message,settings)).slice(-4).reverse();
   const statusText = health.error ? '状态刷新失败' : paused ? '已暂停' : online ? '运行中' : '未连接';
 
   return <>
@@ -77,7 +79,7 @@ export function DashboardPage({ db, oneBot, saveSettings, refreshState, onNaviga
       </div>
     </div>
 
-    {energyError && <div className="note" role="alert" style={{ color: 'var(--red)' }}>{energyError}</div>}
+    {actionError && <div className="note" role="alert" style={{ color: 'var(--red)' }}>{actionError}</div>}
     {settings.tokenSavingMode && <div className="note" style={{ marginBottom: 12 }}>节能中：画像仍会更新，首次至少 50 条可用记录，后续至少 240 条新记录且间隔 12 小时；明确 @ 或私聊直接回复，名字提及仍由简短门控判断，暂不调整好感与心情。聊天使用精简提示词，仅保留表情包选择与发送；自主阅读和自动图片记忆暂停。</div>}
     <div className="hero">
       <div>
@@ -178,7 +180,7 @@ export function DashboardPage({ db, oneBot, saveSettings, refreshState, onNaviga
               <div className="row-sub">{group.groupId} · {modeLabel(group.mode)}</div>
             </div>
             <span className={'chip' + (group.enabled ? ' chip--mint' : '')}>{group.enabled ? '启用' : '停用'}</span>
-            <button type="button" className={'switch' + (group.enabled ? ' is-on' : '')} aria-label={(group.name || group.groupId) + ' 启用状态'} onClick={() => api('/api/groups', { method: 'POST', body: { groupId: group.groupId, enabled: !group.enabled } }).then(refreshState).catch(() => {})} />
+            <button type="button" className={'switch' + (group.enabled ? ' is-on' : '')} aria-label={(group.name || group.groupId) + ' 启用状态'} onClick={() => api('/api/groups', { method: 'POST', body: groupSettings(group, { enabled: !group.enabled }) }).then(refreshState).catch(error => setActionError(error.message))} />
           </div>)}
           {!groups.length && <div className="note">还没有配置群聊。</div>}
         </div>

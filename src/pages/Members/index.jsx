@@ -10,9 +10,9 @@ const policyLabels = {
 const policyOptions = Object.entries(policyLabels);
 const levelPpLabel = (experience) => `${Math.floor(Number(experience?.xp || 0) / 100) * 100}pp`;
 
-export function MembersPage({ db, refreshState }) {
+export function MembersPage({ initial = {}, db, refreshState }) {
   const [search, setSearch] = useState('');
-  const [selectedKey, setSelectedKey] = useState('');
+  const [selectedKey, setSelectedKey] = useState(initial.userId ? initial.groupId + ':' + initial.userId : '');
   const [editing, setEditing] = useState(false);
   const [policyConfirm, setPolicyConfirm] = useState(false);
   const [saving, setSaving] = useState(false);

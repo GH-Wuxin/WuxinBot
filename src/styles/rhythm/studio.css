@@ -1,0 +1,116 @@
+@scope (#root) to (#view, .runtime-standalone, .boot, .qq-dialog, .qq-banner, .qq-avatar-button, .qq-status, .web-account) {
+  .studio { --room-height: clamp(446px,calc(100dvh - 220px),1000px); gap: 17px; }
+  .studio .seg { width: fit-content; flex-wrap: wrap; border: 1px solid var(--line); padding: 4px; }
+  .studio .seg button { font-size: 13px; padding: 7px 15px; }
+  .studio .seg button[aria-pressed=true] { color: var(--accent); }
+  .studio .seg>.glide { background: var(--panel); box-shadow: 0 2px 4px #17101f14; }
+  .studio-top,.editor-title,.editfoot,.foot-actions,.chipline,.source-note,.layer,.reset-text {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .studio-top { flex-wrap: wrap; }
+  .studio-layout { display: grid; grid-template-columns: clamp(232px,21vw,305px) minmax(0,1fr); gap: var(--g); align-items: stretch; }
+  aside.layerlist { padding: 16px 9px 11px; height: var(--room-height); overflow: hidden; }
+  .layerlist .searchfield { margin: 0 6px 3px; border-radius: 10px; background: var(--soft); border-color: var(--line); }
+  .layers-scroll { overflow: auto; scrollbar-width: thin; flex: 1; min-height: 0; padding: 0 4px 0 1px; scrollbar-gutter: stable; }
+  .layers-scroll h3 { color: var(--faint); font-size: 12px; font-weight: 550; margin: 17px 0 6px 13px; }
+  .layer {
+    padding: 10px 12px;
+    text-align: left;
+    color: var(--text);
+    justify-content: space-between;
+    border-radius: 10px;
+    width: 100%;
+    font-size: 13.5px;
+    margin: 1px 0;
+  }
+  .layer:hover { background: var(--soft); }
+  .layer small,.layer svg { font: 500 12px var(--num); color: var(--sub); flex: none; }
+  .layer i { font-style: normal; color: var(--accent); font-size: 9px; }
+  .layer[aria-pressed=true] { color: var(--active); background: var(--rose); font-weight: 630; }
+  .layer[aria-pressed=true] small { color: inherit; }
+  .editor { height: var(--room-height); padding-block: 20px 16px; display: flex; flex-direction: column; min-width: 0; }
+  .editor-title { flex-wrap: wrap; }
+  .editor-title h2 { font-size: 20px; }
+  .explain { font-size: 13.5px; color: var(--sub); margin: 10px 0 14px; line-height: 1.75; }
+  .how { padding: 16px; background: var(--soft); border-radius: 11px; font-size: 13px; line-height: 1.7; margin-bottom: 12px; }
+  .how p { margin-top: 4px; color: var(--text); }
+  .anchors { display: flex; flex-wrap: wrap; gap: 5px 7px; padding-bottom: 14px; }
+  .anchors button { border-radius: 20px; padding: 5px 11px; background: var(--soft); font-size: 12px; color: var(--text); }
+  .anchors button:hover { color: var(--active); background: var(--rose); }
+  .document,.editor textarea {
+    flex: 1;
+    min-height: 80px;
+    overflow: auto;
+    font-size: 14.5px;
+    line-height: 1.88;
+    letter-spacing: .02em;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    scrollbar-gutter: stable;
+  }
+  .document { border-top: 1px solid var(--line); padding: 16px clamp(10px,2.4vw,40px) 23px 0; }
+  .document:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .document h3 { display: flex; align-items: center; gap: 9px; font-size: 16px; margin: 14px 0 1px; }
+  .document h3:first-child { margin-top: 0; }
+  .document h3:before { content: ""; width: 4px; height: 15px; border-radius: 5px; transform: skew(-10deg); background: var(--hot); }
+  .document h3:focus { outline: none; color: var(--active); }
+  .document p { color: var(--text); }
+  .document .blankline { height: 10px; }
+  .document .empty { height: 100%; text-align: center; }
+  .editor textarea { resize: none; margin: 0; border-color: var(--rule); background: var(--soft); }
+  .editfoot { border-top: 1px solid var(--line); padding-top: 13px; justify-content: space-between; min-height: 38px; flex-wrap: wrap; }
+  .editor textarea+.editfoot { margin-top: 14px; border-top: 0; padding-top: 0; }
+  .reset-text { font-size: 12px; color: var(--sub); gap: 5px; }
+  .reset-text:hover { color: var(--accent); }
+  .source-note { color: var(--sub); font-size: 12.5px; gap: 7px; }
+  .drawer.wide { width: min(690px,95vw); }
+  .sample-source { padding: 15px 17px; border-radius: 13px; background: var(--soft); margin: 18px 0 12px; font-size: 14px; }
+  .sample-source p { margin-top: 5px; line-height: 1.75; font-size: 13px; color: var(--sub); }
+  .sample-system {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font: 14px/1.9 "Segoe UI","Noto Sans SC","Microsoft YaHei UI",sans-serif;
+    color: var(--text);
+  }
+  .chipline { flex-wrap: wrap; gap: 7px; }
+  @media (max-height:800px) {
+    .studio { --room-height: calc(100dvh - 185px); gap: 13px; }
+    .anchors button { padding: 4px 8px; }
+    .editor { padding-block: 16px 12px; }
+    .editor .explain { font-size: 13px; }
+    .layer { padding: 9px 12px; }
+  }
+  @media (max-width:1190px) {
+    .studio .seg button { padding-inline: 11px; }
+    .editor .explain { font-size: 13px; }
+    .anchors { gap: 4px; }
+    .anchors button { font-size: 11.5px; padding: 4px 8px; }
+  }
+  @media (max-width:930px) {
+    .studio-layout { grid-template-columns: 210px minmax(0,1fr); }
+    .layer { font-size: 12.5px; }
+    .studio { --room-height: max(515px,calc(100dvh - 236px)); }
+  }
+  @media (max-width:750px) {
+    .studio-layout { grid-template-columns: 1fr; }
+    .studio .seg { justify-content: flex-start; }
+    .studio .seg button { padding: 6px 8px; font-size: 12px; }
+    .layerlist.panel { height: auto; max-height: 184px; overflow-y: auto; }
+    .layers-scroll { min-height: 58px; }
+    .layers-scroll h3 { margin: 9px 0 4px 8px; }
+    .layers-scroll section { display: flex; flex-wrap: wrap; gap: 4px; }
+    .layer { width: auto; gap: 6px; padding: 7px 8px; border-radius: 8px; }
+    .layer small { display: none; }
+    .editor { height: auto; min-height: 350px; }
+    .document,.editor textarea { flex: auto; max-height: 54dvh; min-height: 173px; font-size: 14px; }
+    .editor textarea { height: 46dvh; }
+    .editfoot { gap: 8px; }
+    .editor-title h2 { font-size: 17px; }
+    .editor .split { align-items: flex-start; }
+    .foot-actions { flex-wrap: wrap; }
+    .source-note { align-items: flex-start; }
+    .studio .editor .btn { min-height: 30px; padding: 0 10px; }
+  }
+}

@@ -1,0 +1,144 @@
+@import "./base.css";
+@import "./panels.css";
+@import "./track.css";
+@import "./motion.css";
+@import "./studio.css";
+@import "./navigation.css";
+
+:root {
+  font-family: "Segoe UI Variable Text","Segoe UI","Noto Sans SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+  font-synthesis: weight;
+  font-size: 14px;
+}
+:root { --snap: cubic-bezier(.18,.86,.25,1.25); --out: cubic-bezier(.21,.78,.22,1); --smooth: cubic-bezier(.23,.9,.3,1); }
+::view-transition-group(root) { animation: none; }
+::view-transition-old(root),::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+::view-transition-new(root) { z-index: 1; }
+@keyframes approach {
+  0% { opacity: 0; transform: scale(1.32); }
+  25% { opacity: .95; }
+  100% { opacity: .35; transform: scale(.72); }
+}
+@keyframes trace {
+  from { stroke-dashoffset: 42; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes nav-tap {
+  0% { scale: .88; }
+  60% { scale: 1.14; }
+  100% { scale: 1; }
+}
+@keyframes score {
+  0% { scale: .75; opacity: 0; }
+  65% { scale: 1.1; }
+  100% { scale: 1; opacity: 1; }
+}
+@keyframes level {
+  0% { transform: scaleY(.04); opacity: .4; }
+  100% { transform: scaleY(1); opacity: 1; }
+}
+@keyframes incoming {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes tip-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes heading {
+  from { opacity: .3; translate: -6px 0; }
+  to { opacity: 1; translate: 0 0; }
+}
+@keyframes slash {
+  from { scale: 1 .2; }
+  to { scale: 1 1; }
+}
+@keyframes open-pop {
+  0% { opacity: 0; scale: .93; translate: 0 9px; }
+  68% { opacity: 1; scale: 1.007; translate: 0 -1px; }
+  100% { scale: 1; translate: 0 0; }
+}
+@keyframes open-drawer {
+  from { opacity: .4; translate: 48px 0; }
+  to { opacity: 1; translate: 0 0; }
+}
+@keyframes veil {
+  0% { background: #14162600; backdrop-filter: blur(0); }
+  40% { background: #14162632; backdrop-filter: blur(.45px); }
+  100% { background: #14162652; backdrop-filter: blur(2px); }
+}
+@keyframes toastIn {
+  from { opacity: 0; translate: 0 12px; }
+  to { opacity: 1; translate: 0 0; }
+}
+@keyframes stamp {
+  from { opacity: .4; scale: .75; rotate: -12deg; }
+  to { opacity: 1; scale: 1; rotate: 0deg; }
+}
+:root[data-motion=off] *,:root[data-motion=off] *::before,:root[data-motion=off] *::after,:root[data-motion=off] dialog::backdrop {
+  animation: none !important;
+  transition: none !important;
+}
+:root[data-motion=off] .press-fx { display: none; }
+:root[data-motion=off] button:not(.node):not(.hit):active { transform: none !important; }
+
+@scope (#root) to (#view, .runtime-standalone, .boot, .qq-dialog, .qq-banner, .qq-avatar-button, .qq-status, .web-account) {
+  .btn { display: inline-flex; }
+  .switch { border: none; }
+  .switch::after, .hero::after { display: none; }
+  .hero { padding: 0; margin: 0; gap: 0; }
+  .seg { border: none; }
+  .row { padding-inline: 0; border-radius: 0; }
+  .row:hover { background: transparent; }
+  .drawer { transform: none; display: none; }
+  .drawer[open] { display: block; }
+  .roomrow .avatar { flex-shrink: 0; color: var(--accent); background: var(--rose); border-color: var(--line); }
+  .qqintro .roomicon { width: 42px; height: 42px; }
+  .web-model { color: var(--sub); max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+  .model, .row b, .row strong, .more, .rs-head span { overflow-wrap: anywhere; }
+  .profile .model { max-width: 19vw; overflow: hidden; white-space: nowrap; }
+  .topbar-right { gap: 15px; }
+  .roomname, .info .row { overflow-wrap: anywhere; }
+  .info .row, .row>div { min-width: 0; }
+  .master { white-space: nowrap; font-size: 13px; }
+  .searchlist { max-height: 60vh; overflow: auto; }
+  .searchlist strong { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+  .top select, .split select, .sample-source select, .row select { max-width: 100%; }
+  .sample-source select { background: var(--panel); color: var(--ink); border: 1px solid var(--rule); border-radius: 9px; padding: 6px; }
+  .popup, .drawer { background: var(--panel); color: var(--ink); }
+  .chat p, .memory, .steps, .step { overflow-wrap: anywhere; }
+  [role=alert] { color: var(--warn); }
+  .popup[open] { position: fixed; margin: auto; }
+  .step small { white-space: nowrap; }
+  .master[aria-pressed=true] .switch { background: var(--hot); }
+  .rs-track { overflow: auto; }
+  .roomicon { flex: none; }
+  @media (max-width: 1040px) {
+    .topbar-right { gap: 9px; }
+    .web-model { display: none; }
+  }
+  @media (max-width: 740px) {
+    .topbar-right { gap: 6px; }
+    .pause { padding: 0 7px; }
+    .master { font-size: 0; gap: 0; }
+    .switch { flex-shrink: 0; }
+    .master::before { content: 'LLM'; font-size: 10px; margin-right: 3px; }
+    .mood { padding: 17px; }
+    .profile .model { max-width: 27vw; }
+  }
+  @media (max-width: 440px) {
+    .master::before { display: none; }
+    .topbar-right { gap: 4px; }
+    .top h1 { font-size: 13px; }
+    .detailSwitch .seg button { font-size: 10px; padding: 4px; }
+  }
+}
+.wx-app .qq-status { color: var(--sub); }
+.wx-app .qq-avatar-button { border-radius: 50%; }
+.wx-app .qq-banner { background: var(--warnbg); color: var(--warn); border-radius: 12px; }
+@media (max-width: 1120px) {
+  .wx-app .qq-status { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wx-app *, .wx-app *::before, .wx-app *::after { transition: none !important; animation: none !important; }
+}

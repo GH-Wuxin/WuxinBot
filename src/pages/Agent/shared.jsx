@@ -68,3 +68,7 @@ export function RuntimeBadges({settings}){
   return <div className="pc-row"><Tag tone={settings.globalPaused||settings.llmEnabled===false?'warn':'ok'}>{settings.globalPaused?'全局暂停':settings.llmEnabled===false?'全局 LLM 已关闭':'LLM 已开启'}</Tag>
     <Tag>{settings.tokenSavingMode?'节能模式':'普通模式'}</Tag><small>{settings.effectiveModel||settings.model}</small></div>
 }
+
+const phase={INGRESS:'收到消息',NORMALIZE:'消息整理',GATE:'参与判断',ROUTER:'工具选择',PROMPT:'构建上下文',TOOL:'工具',MODEL:'模型',REPLY:'组织回复',SEND:'发送',COMPLETE:'结束',ERROR:'异常',KB:'知识库'};
+const steps={memory_update_committed:'后台记忆整理',partial_delivery:'部分消息已送达',onebot_message_received:'收到消息',reply_gate_decided:'检查参与条件',execution_path_selected:'本轮开放的工具',prompt_built:'组织上下文',model_call_started:'请求模型',model_call_completed:'模型返回',model_call_failed:'模型请求失败',tool_call_started:'开始调用',tool_call_completed:'工具返回',tool_call_failed:'工具失败',tool_phase_switched:'开放发图工具',tool_batch_parallel:'并行查询',tool_evidence_returned_to_model:'交给模型的结果',bubble_receipt:'消息回执',card_delivered:'已提前发送图片',request_completed:'本轮结束',request_failed:'本轮失败',social_reflection_committed:'后台关系整理',sandbox_command_skipped:'沙盒跳过外部指令'};
+export const eventTitle = event => steps[event.name] || phase[event.phase] || event.phase || event.name;

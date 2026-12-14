@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { Activity, ArrowUpRight, BookOpen, Compass, Eye, Heart, History, RefreshCw, Search, Settings, Sparkles } from 'lucide-react';
 import { api } from '../../lib/api.js';
-import portrait from '../../../server/bot/self/assets/pippi-reference.png';
 import { Button, Panel, Tabs, Tag, Empty, ErrorNote, Detail, Pager, Room, RuntimeBadges, useResource, time, count, ms, origins, outcome, modes, stages, actions } from '../Agent/shared.jsx';
 
 const sources={member:'成员主动设置',social:'本会话相处记录',default:'默认'};
@@ -131,7 +130,7 @@ function PippiRoom({db,groupId,select,initial,go}){
     {s&&<>
       {tab==='now'&&<>
         <section className="pc-hero">
-          <img src={portrait} alt="Pippi"/>
+          <div className="pulse-disc" aria-hidden="true"><i/><i/><i/><i/><i/></div>
           <div>
             <div className="pc-row"><Tag tone="accent">当前心情</Tag><small>{time(self.mood.updatedAt)}</small></div>
             <h2>{self.mood.label}</h2>
