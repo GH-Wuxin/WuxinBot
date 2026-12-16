@@ -54,7 +54,8 @@ try {
     assert.equal(result.replied, true);
   }
   assert.ok(sends.slice(0, 3).every(text => text.includes('未知 osu 子命令')));
-  assert.ok(!sends.at(-1).includes('/w osu analyze')); assert.ok(sends.at(-1).includes('/w update'));
+  assert.ok(!sends.at(-1).includes('/w osu analyze')); assert.ok(sends.at(-1).startsWith('[CQ:image,file=base64://iVBOR'));
+  assert.ok((await import('../server/bot/owner/help.ts')).ownerHelpEntries().some(x=>x.canonicalSyntax.startsWith('/w update')));
   assert.equal(networkCalls, 0);
   globalThis.fetch = originalFetch;
 

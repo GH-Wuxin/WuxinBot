@@ -98,7 +98,7 @@ async function main() {
     sent.length = 0;
     const status = await processIncoming(event({ text: '/w status' }), sendMessage);
     assert(status.replied === true, '/w status should reply for owner');
-    assert(sent.some((text) => text.includes('本群参数')), '/w status should include group settings');
+    assert(sent.some((text) => text.startsWith('[CQ:image,file=base64://iVBOR')), '/w status should render a PNG status card');
 
     sent.length = 0;
     const pureAt = await processIncoming(event({

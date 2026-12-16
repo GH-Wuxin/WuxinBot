@@ -3,6 +3,7 @@
 // Levels are unbounded and named by pp value: level N = N*100pp, reached when
 // total XP >= N*100. XP is global per QQ number. Levels unlock features and
 // affect reply behavior.
+import { OWNER_COMMANDS } from './commands/owner.meta.js';
 import { readDb, updateDb, nowIso } from '../store.js';
 import { textWithoutControlPlaceholders } from './cleaning.js';
 
@@ -254,14 +255,6 @@ export function formatXpBar(exp) {
   return lines.join('\n');
 }
 
-// Get unlocked features description
 export function getUnlockedFeatures(level) {
-  // Thresholds follow total XP (50/150/350/700); level N means N*100 XP.
-  const xp = xpForLevel(level);
-  const features = [];
-  if (xp >= 50) features.push('回复权重+10');
-  if (xp >= 150) features.push('权重+15 · 记忆×0.8 · 自定义称呼');
-  if (xp >= 350) features.push('权重+20 · 对话3min · 查看画像 · 个人风格');
-  if (xp >= 700) features.push('权重+25 · 记忆×0.6 · 对话5min · 画像导出');
-  return features;
+  return OWNER_COMMANDS.filter(entry=>entry.level && level>=entry.level).map(entry=>'/w '+entry.path);
 }

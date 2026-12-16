@@ -1,3 +1,4 @@
+import { OWNER_DEFAULT_COMMAND_PERMISSIONS, normalizeCommandPermissions } from '../bot/commands/owner.meta.js';
 // Factory defaults, schema normalization and retention for the logical DB.
 import { DEEPSEEK_BASE_URL, activateModelProfile, recoverProviderProfiles } from '../modelConfig.js';
 import { DEFAULT_BOTS } from '../bots/registry.js';
@@ -9,7 +10,7 @@ import { MAX_ADMIN_ACTIONS, MAX_COMMAND_LOGS, MAX_DECISIONS, MAX_MESSAGES, MAX_T
 
 // This is only the factory-default prompt used when data/db.json does not exist,
 // or when no saved reset baseline exists. The real live prompt is stored in
-// db.settings.personalityPrompt and can be changed from the GUI or /w prompt.
+// db.settings.personalityPrompt and can be changed from the Desktop.
 export const defaultPrompt = `日常交流保持自然、简短、有分寸，像熟悉的群友，不使用客服、主持人、管家或刻意的二次元表演语气。
 普通闲聊通常一到两句；对方明确要求解释、方案、总结或长文时再完整展开。
 可以幽默，但不要用力搞笑、阴阳怪气、括号表演或编造关系。
@@ -23,51 +24,7 @@ export const defaultCommandRoles = [
   { id: 'owner', name: '所有者', level: 100, locked: true }
 ];
 
-export const defaultCommandPermissions = {
-  help: 'guest',
-  my: 'guest',
-  ping: 'guest',
-  why: 'guest',
-  lv: 'guest',
-  top: 'guest',
-  me: 'trusted',
-  nick: 'trusted',
-  style: 'trusted',
-  profile: 'admin',
-  summarize: 'guest',
-  summarizeLarge: 'admin',
-  status: 'admin',
-  rate: 'admin',
-  cooldown: 'admin',
-  mode: 'admin',
-  modelShow: 'admin',
-  modelSet: 'admin',
-  pause: 'owner',
-  sysfacts: 'admin',
-  thinking: 'admin',
-  promptShow: 'admin',
-  promptEdit: 'admin',
-  promptSavebase: 'owner',
-  note: 'owner',
-  groupProfileShow: 'admin',
-  groupProfileEdit: 'admin',
-  relationshipShow: 'admin',
-  relationshipEdit: 'admin',
-  preset: 'owner',
-  profileRetry: 'admin',
-  recalc: 'guest',
-  groupAdd: 'owner',
-  memberPolicy: 'owner',
-  exp: 'owner',
-  osuBind: 'guest',
-  osuClearBind: 'guest',
-  osuClearCache: 'owner',
-  osuClearCooldown: 'owner',
-  osuClearRecommend: 'owner',
-  osuHelp: 'guest',
-  skill: 'guest',
-  skillFeedback: 'guest'
-};
+export const defaultCommandPermissions = { ...OWNER_DEFAULT_COMMAND_PERMISSIONS };
 
 export const initialDb = {
   settings: {
@@ -111,6 +68,7 @@ export const initialDb = {
     groupContextSearchCharBudget: 12000,
         botNames: '小深,机器人,bot,pippi',
     personalityPrompt: defaultPrompt,
+    baselinePersonalityPrompt: null,
     personaPromptSections: {},
     personaModulePrompts: {},
     // Sticker delivery is closed by default. A gray/test rollout must opt in
@@ -230,10 +188,6 @@ export function normalizeDb(db) {
   // Retiring a module removes its entry points. Keep any operator-authored
   // prompt in settings without exposing it to active modules.
   for (const key of ['enableWebSearch', 'webSearchMode', 'searchProvider', 'searchBaseUrl', 'searchMaxResults', 'searchTimeoutMs']) delete settings[key];
-  if (settings.commandPermissions?.search) {
-    settings.commandPermissions.sysfacts ??= settings.commandPermissions.search;
-    delete settings.commandPermissions.search;
-  }
   delete settings.replyGateNaturalThreshold;
   delete settings.replyGateLightThreshold;
   delete settings.llmReplyGateMaxPerHour;
@@ -255,15 +209,7 @@ export function normalizeDb(db) {
     });
   }
 
-  // Global cache wipe (osu clear cache) is enforced owner-only inside
-  // handleClearCache; the gate must never be configured lower than owner,
-  // otherwise admins pass the gate here and get rejected later with a
-  // misleading message.
-  const mergedCommandPermissions = {
-    ...defaultCommandPermissions,
-    ...(settings.commandPermissions || {}),
-    osuClearCache: 'owner'
-  };
+  const mergedCommandPermissions = normalizeCommandPermissions(settings.commandPermissions, [...roleMap.values()]);
 
   db.settings = activateModelProfile({
     ...initialDb.settings,

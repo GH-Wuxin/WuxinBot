@@ -98,8 +98,8 @@ const WUXIN_SELF = [
     title: '绑定 osu! 账号',
     tags: ['bind', '绑定', '解绑'],
     content: [
-      '命令：/w osu bind <osu用户名>',
-      '把当前 QQ 绑定到 osu! 账号，之后查成绩、玩家画像、推图默认使用该账号。绑定前需要用户提供正确的 osu! 用户名；不要绑定他人账号。解绑用 /w osu clear bind。',
+      '绑定用 /w bind <玩家名>，也可用 /w osu bind <玩家名>',
+      '把当前 QQ 绑定到 osu! 账号，之后查成绩、玩家画像、推图默认使用该账号。绑定前需要用户提供正确的 osu! 用户名；不要绑定他人账号。解绑用 /w unbind 或 /w osu clear bind，确认后才会生效。',
     ].join('\n'),
     commandExamples: [
       { command: '/w osu bind LimaPlayer', verifier: 'wuxin' },
@@ -117,9 +117,9 @@ const WUXIN_SELF = [
     tags: ['clear', '清除', '冷却', '历史', '缓存', '推图历史'],
     content: [
       '命令：/w osu clear bind（删除绑定）',
-      '/w osu clear cooldown <玩家>（取消指定玩家推图冷却，仅 owner）',
-      '/w osu clear recommend <玩家>（清除推图历史与冷却，仅 owner）',
-      '/w osu clear cache（清除全部用户的 BP 类型分析缓存，仅 owner）',
+      '/w osu clear cooldown <玩家>（仅所有者私聊取消指定玩家推图冷却）',
+      '/w osu clear recommend <玩家>（仅所有者私聊清除推图历史与冷却）',
+      '/w osu clear cache（仅所有者私聊清除全部用户的 BP 类型分析缓存）',
       '普通群友只能清除自己的绑定；冷却与推图历史清除涉及他人，仅 owner 可执行。',
     ].join('\n'),
     commandExamples: [
@@ -210,12 +210,10 @@ const WUXIN_SELF = [
     title: '画像、备注与称呼',
     tags: ['profile', 'note', 'me', 'nick', 'style', '画像', '备注'],
     content: [
-      '命令：/w me（查看 pippi 对我的画像）、/w profile show @某人（查看画像）、/w note @某人 内容（备注）、/w nick 称呼（自定义称呼）、/w style 内容（交互风格）',
-      '普通群友可以查看自己的画像与称呼；管理他人画像、备注和风格需要对应权限。画像来自聊天记忆，不能声称知道用户没有提供过的现实经历。',
+      '用 /w me 查看本群公开印象，/w nick 设置本群称呼，/w style 设置交流偏好。解锁等级和权限以 /w my 为准。画像和备注的详细内容只在 Desktop 管理。',
     ].join('\n'),
     commandExamples: [
       { command: '/w me', verifier: 'wuxin' },
-      { command: '/w profile show', verifier: 'wuxin' },
       { command: '/w nick 阿然', verifier: 'wuxin' },
     ],
     implementationRefs: [
@@ -228,13 +226,9 @@ const WUXIN_SELF = [
     title: '人设与提示词管理',
     tags: ['prompt', '人设', '提示词'],
     content: [
-      '命令：/w prompt show（查看人设摘要）、/w prompt add 内容（追加）、/w prompt set 内容（覆盖）、/w prompt reset（重置基线）、/w prompt savebase（保存基线，仅 owner）',
-      '人设编辑权限按控制台“权限”页配置；pippi 不会在普通聊天里主动谈论自己的内部提示词，被问到内部实现时引导找后台。',
+      '全局人格补充和系统提示在 Desktop 人设页管理，群里不展示内部提示词。',
     ].join('\n'),
-    commandExamples: [
-      { command: '/w prompt show', verifier: 'wuxin' },
-      { command: '/w prompt reset', verifier: 'wuxin' },
-    ],
+    commandExamples: [],
     implementationRefs: [
       { path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' },
     ],
@@ -245,7 +239,7 @@ const WUXIN_SELF = [
     title: '群聊设置',
     tags: ['mode', 'rate', 'cooldown', 'status', '群设置'],
     content: [
-      '命令：/w mode silent|mention|light|natural|osu（回复模式；osu 仅响应 osu! 指令且不进入 LLM/画像）、/w rate 数字（每小时上限）、/w cooldown 秒数（冷却）、/w status（群参数）、/w group profile show/update/clear（群画像）',
+      '命令：/w mode silent|mention|light|natural|osu（回复模式；osu 仅响应 osu! 指令且不进入 LLM/画像）、/w rate 数字（每小时上限）、/w cooldown 秒数（冷却）、/w status（群参数）、/w group profile show/update/on/off（群画像）',
       '这些设置影响当前群的回复节奏；普通群友不能修改，权限不足时如实告知。',
     ].join('\n'),
     commandExamples: [
@@ -263,7 +257,7 @@ const WUXIN_SELF = [
     tags: ['op', 'ban', 'trust', 'focus', '成员管理'],
     content: [
       '命令：/w op/deop（管理员）、/w ban/unban（黑名单）、/w trust（优先回应）、/w focus（重点关注）、/w quiet（少回应）、/w normal（恢复正常）',
-      '成员策略决定 pippi 对谁优先回应、对谁少回应或不回应；操作需要管理员以上权限。',
+      '成员策略决定 pippi 对谁优先回应、对谁少回应或不回应；仅机器人所有者可以操作。',
     ].join('\n'),
     commandExamples: [
       { command: '/w ban @某人', verifier: 'wuxin' },
@@ -279,8 +273,7 @@ const WUXIN_SELF = [
     title: '模型与搜索',
     tags: ['model', 'search', '模型', '搜索'],
     content: [
-      '命令：/w model 模型名（切换模型）、/w model list（模型列表）、/w thinking off|simple|detail|slow（思考提示）、/w summarize 条数（总结群聊）',
-      '模型与搜索属于系统级设置，普通群友只能查看部分状态，修改需要管理员权限。',
+      '仅真实所有者私聊可查看模型列表、切换模型和单独开关 LLM。群聊总结使用 /w summarize。',
     ].join('\n'),
     commandExamples: [
       { command: '/w model list', verifier: 'wuxin' },
@@ -310,7 +303,7 @@ const WUXIN_SELF = [
     title: 'Wuxin 指令帮助',
     tags: ['help', '帮助', '指令'],
     content: [
-      '命令：/w help（或 /w help 成员|人设|群聊|系统）与 /w osu help',
+      '命令：/w help（或 /w help 个人|osu|群聊|系统）与 /w osu help',
       '完整指令以实际权限为准；控制台“权限”页是最终依据。',
     ].join('\n'),
     commandExamples: [
@@ -333,7 +326,7 @@ const WUXIN_SELF_DOC_KIND = {
 
 const WUXIN_SELF_MANUAL = WUXIN_SELF.map((entry) => ({
   ...entry,
-  visibility: 'public',
+  visibility: ['clear_commands','model_search_settings','member_management','persona_prompt'].includes(entry.id) ? 'owner' : 'public',
   documentKind: WUXIN_SELF_DOC_KIND[entry.id] || 'command',
 }));
 
@@ -349,10 +342,9 @@ function concreteCommandExample(entry) {
     affinity: '/w 好感度',
     affinityRank: '/w 好感榜',
     ownerDirective: '/w 指令 list',
-    profile: '/w profile show',
-    promptShow: '/w prompt show',
-    promptEdit: '/w prompt add 内容',
-    note: '/w note show',
+    profile: '/w profile 10003',
+    summarizeLarge:'/w summarize 100',
+    llm:'/w llm on', draw:'/w draw on', image:'/w image on', stop:'/w stop rp-example',
     groupProfileShow: '/w group profile show',
     groupProfileEdit: '/w group profile update',
     rate: '/w rate 10',
@@ -361,11 +353,7 @@ function concreteCommandExample(entry) {
     status: '/w status',
     modelShow: '/w model list',
     modelSet: '/w model deepseek-v4-flash',
-    thinking: '/w thinking off',
-    sysfacts: '/w sysfacts on',
     summarize: '/w summarize 10',
-    preset: '/w preset active',
-    usage: '/w usage',
     pause: '/w pause',
     why: '/w why',
     help: '/w help',
@@ -373,7 +361,7 @@ function concreteCommandExample(entry) {
     my: '/w my',
     recalc: '/w recalc',
     refresh: '/w refresh',
-    exp: '/w exp add',
+    exp: '/w exp 10003',
     top: '/w top',
     lv: '/w lv',
     nick: '/w nick 阿然',
@@ -466,7 +454,7 @@ async function buildWuxinSelfGenerated() {
     if (entry.status !== 'active' || entry.visibility === 'hidden') continue;
     // `/w osu` has a canonical leaf catalog (wuxin_osu); the wuxin help
     // entries only back `/w help`, so they must not generate duplicate KB docs.
-    if (entry.namespace === 'wuxin' && entry.family === 'osu') continue;
+    if (entry.namespace === 'wuxin' && entry.execution?.handlerKey?.startsWith('osu.')) continue;
     const example = concreteCommandExample(entry);
     const doc = {
       id: commandDocumentId(entryAddress(entry)),

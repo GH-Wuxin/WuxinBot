@@ -52,7 +52,7 @@ async function main() {
     db.settings.levelUpNotifyEnabled = false;
     db.settings.stickerPolicy = { mode: 'off' };
     db.settings.groupProfileAutoUpdateEnabled = false;
-    db.groups = [{ groupId: GROUP, name: '测试群', enabled: true, mode: 'natural', cooldownSec: 0, maxPerHour: 100 }];
+    db.groups = [{groupId:OTHER_GROUP,name:'另一个群',enabled:true,mode:'mention'},{ groupId: GROUP, name: '测试群', enabled: true, mode: 'natural', cooldownSec: 0, maxPerHour: 100 }];
     db.users = [];
     db.messages = [];
     db.decisions = [];
@@ -137,11 +137,11 @@ async function main() {
     ['/w group profile show', 'groupProfileShow', 'profile show'],
     ['/wuxin group profile show', 'groupProfileShow', 'profile show'],
     ['/w group profile update', 'groupProfileEdit', 'profile update'],
-    ['/wuxin group profile clear', 'groupProfileEdit', 'profile clear'],
-    ['/w prompt show', 'promptShow', 'show'],
-    ['/wuxin prompt show', 'promptShow', 'show'],
-    ['/w prompt savebase', 'promptSavebase', 'savebase'],
-    ['/wuxin prompt add 内容', 'promptEdit', 'add 内容'],
+    ['/wuxin group profile off', 'groupProfileEdit', 'profile off'],
+
+
+
+
     ['/w model', 'modelShow', ''],
     ['/wuxin model', 'modelShow', ''],
     ['/w model list', 'modelShow', 'list'],
@@ -154,6 +154,7 @@ async function main() {
   }
   for (const text of [
     '/w', '/w 未知指令', '/w 好感度x', '/w affinityx', '/w 指令x', '/w 拉黑x',
+    '/w prompt set 内容','/w group profile clear','/w preset active',
     '/w group', '/w group unknown', '/w group profile', '/w group profile unknown',
     '/wuxin group', '/wuxin group unknown', '/wuxin group profile unknown',
     '/wuxin 未知指令', '/wuxin 好感度x', '/wuxin affinityx', '/wuxin 指令x',
@@ -194,28 +195,28 @@ async function main() {
   // ── Actual command behavior: Owner query, target, alias, and scope ──
   seed();
   let result = await run('/w 好感度', { userId: OWNER }, { isOwner: true, isAdmin: false });
-  assert.match(result.text, /QQ 10001/);
+  assert.doesNotMatch(result.text, /QQ 10001/);
   assert.match(result.text, /特殊/);
 
   result = await run('/w 好感度 10003', { userId: OWNER }, { isOwner: true, isAdmin: false });
-  assert.match(result.text, /QQ 10003/);
+  assert.doesNotMatch(result.text, /QQ 10003/);
   assert.match(result.text, /42\.0 \/ 100/);
-  assert.match(result.text, /本群关系摘要/);
+  assert.doesNotMatch(result.text, /本群关系摘要|最近判断/);
 
   result = await run('/w 好感度', { userId: OWNER, atTargets: [MEMBER] }, { isOwner: true, isAdmin: false });
-  assert.match(result.text, /QQ 10003/);
+  assert.doesNotMatch(result.text, /QQ 10003/);
 
   result = await run('/w affinity 10003', { userId: OWNER }, { isOwner: true, isAdmin: false });
-  assert.match(result.text, /QQ 10003/);
+  assert.doesNotMatch(result.text, /QQ 10003/);
   assert.match(result.text, /42\.0 \/ 100/);
 
   // Long `/wuxin` prefix must resolve the same Chinese commands and aliases.
   seed();
   result = await run('/wuxin 好感度', { userId: OWNER }, { isOwner: true, isAdmin: false });
-  assert.match(result.text, /QQ 10001/);
+  assert.doesNotMatch(result.text, /QQ 10001/);
   assert.match(result.text, /特殊/);
   result = await run('/wuxin affinity 10003', { userId: OWNER }, { isOwner: true, isAdmin: false });
-  assert.match(result.text, /QQ 10003/);
+  assert.doesNotMatch(result.text, /QQ 10003/);
   assert.match(result.text, /42\.0 \/ 100/);
   for (const text of ['/wuxin 好感榜', '/wuxin 好感排名', '/wuxin affinity-top']) {
     result = await run(text, { userId: OWNER }, { isOwner: true, isAdmin: false });
@@ -233,16 +234,20 @@ async function main() {
     ['/w group profile show', 'groupProfileShow'],
     ['/wuxin group profile show', 'groupProfileShow'],
     ['/w group profile update', 'groupProfileEdit'],
-    ['/wuxin group profile clear', 'groupProfileEdit'],
-    ['/w prompt show', 'promptShow'],
-    ['/wuxin prompt savebase', 'promptSavebase'],
-    ['/w prompt add 内容', 'promptEdit'],
+    ['/wuxin group profile off', 'groupProfileEdit'],
+
+
+
     ['/w model', 'modelShow'],
     ['/w model list', 'modelShow'],
     ['/wuxin model deepseek-v4-flash', 'modelSet'],
   ];
   for (const [text, handlerKey] of routeCases) {
     const route = routeFor(text);
+    if(handlerKey==='modelShow'||handlerKey==='modelSet'){
+      assert.equal(route.status,'denied');
+      continue;
+    }
     assert.equal(route.kind, 'handler', text);
     assert.equal(route.handlerKey, handlerKey, text);
   }
@@ -286,8 +291,8 @@ async function main() {
     assert.match(result.text, /本群/, text);
   }
   result = await run('/w 好感榜 全局', { userId: OWNER }, { isOwner: true, isAdmin: false });
-  assert.match(result.text, /Pippi 好感榜/);
-  assert.match(result.text, /全局/);
+  assert.match(result.text, /仅限所有者私聊/);
+  assert.doesNotMatch(result.text, /10003/);
   result = await run('/w 好感榜', { userId: OWNER, type: 'private', groupId: 'private' }, { isOwner: true, isAdmin: false });
   assert.match(result.text, /Pippi 好感榜/);
   assert.match(result.text, /全局/);
@@ -325,14 +330,14 @@ async function main() {
   assert.equal(active[0].text, '简洁回答');
 
   result = await run('/w 指令 list', { userId: OWNER }, { isOwner: true, isAdmin: false });
-  assert.match(result.text, /称呼/);
-  assert.match(result.text, /简洁回答/);
+  assert.doesNotMatch(result.text, /简洁回答/);
+  assert.match(result.text, /1 条生效/);
   result = await run('/w directive list', { userId: OWNER }, { isOwner: true, isAdmin: false });
-  assert.match(result.text, /称呼/);
-  assert.match(result.text, /简洁回答/);
+  assert.doesNotMatch(result.text, /简洁回答/);
+  assert.match(result.text, /1 条生效/);
 
   result = await run('/w 指令 set 称呼', { userId: OWNER }, { isOwner: true, isAdmin: false });
-  assert.match(result.text, /指令执行失败/);
+  assert.match(result.text, /用法/);
   active = state.activeOwnerDirectives(store.readDb(), `group:${GROUP}`);
   assert.equal(active.length, 1);
   assert.equal(active[0].text, '简洁回答');

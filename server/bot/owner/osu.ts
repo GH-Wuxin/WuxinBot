@@ -4,6 +4,12 @@ import { handleOsuCommand } from '../../osu/commands.js';
 import type { OwnerHandlerContext, OwnerCommandResult } from './types.js';
 
 export async function ownerOsuHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
-  const result: any = await handleOsuCommand(ctx.event, ctx.sendMessage, ctx.permissions, ctx.subCommand, ctx.commandArgs);
+  const result: any = await handleOsuCommand(
+    ctx.event,
+    ctx.sendMessage,
+    ctx.permissions,
+    ctx.subCommand,
+    ctx.commandArgs
+  );
   return result as OwnerCommandResult;
 }

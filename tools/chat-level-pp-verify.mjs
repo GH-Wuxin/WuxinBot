@@ -54,15 +54,18 @@ try {
     memories: [{userId:event.userId, groupsSeen:[event.groupId, 'empty'], nickname:'OTHER_MEMORY_NAME'}],
     messages: [{type:'group', groupId:'other', userId:event.userId, nickname:'OTHER_HISTORY_NAME'}],
   };
+  const {levelCard}=await import('../server/bot/owner/experience.ts');
   const readSetting = async (handler, groupId, asOther = false) => {
     const sent = [];
     const target = asOther ? '[CQ:at,qq=10003]' : '';
-    await handler({
+    const ctx = {
       commandDb: scoped, event:{ ...event, groupId, userId:asOther ? '10001' : event.userId },
       commandArgs:target, subCommand:target, parts:[], permissions:{isOwner:asOther,isAdmin:false},
       sendMessage:async (_event, text) => sent.push(text),
-    });
+    };
+    await handler(ctx);
     assert.equal(sent.length, 1);
+    if(handler===ownerLvHandler){assert.ok(sent[0].startsWith('[CQ:image,file=base64://iVBOR'));sent[0]=JSON.stringify(levelCard(ctx));}
     assert.ok(!sent[0].includes('OTHER_'), 'settings and display names must stay in the current group');
     return sent[0];
   };

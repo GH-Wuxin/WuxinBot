@@ -681,8 +681,7 @@ function knowledgeRootFor(knowledgeDirPath) {
     ['group_admin', { isOwner: false, isAdmin: true }],
     ['owner', { isOwner: true, isAdmin: true }],
   ];
-  const isWuxinOsuHelp = (entry) => entry.namespace === 'wuxin' && entry.family === 'osu';
-  const canonicalSubById = { osuBind: 'bind', osuHelp: 'help' };
+  const isWuxinOsuHelp = entry => entry.namespace==='wuxin' && entry.execution?.handlerKey?.startsWith('osu.');
   let ok = true;
   for (const [label, perms] of audiences) {
     for (const entry of entries) {
@@ -705,7 +704,7 @@ function knowledgeRootFor(knowledgeDirPath) {
     }
   }
   for (const entry of entries.filter(isWuxinOsuHelp)) {
-    const canonical = entries.find((e) => e.namespace === 'wuxin_osu' && e.id === canonicalSubById[entry.id]);
+    const canonical = entries.find((e) => e.namespace === 'wuxin_osu' && e.id === entry.execution.handlerKey.slice(4) && e.permission===entry.permission && e.visibility===entry.visibility);
     if (!canonical) {
       ok = false;
       console.error(`  help entry ${entry.id} has no canonical wuxin_osu KB doc`);
@@ -751,15 +750,16 @@ function knowledgeRootFor(knowledgeDirPath) {
   check(
     allPublic && allAdmin && allOwner
     && !has(allPublic, '/w exp')
-    && !has(allPublic, '/w status')
-    && has(allAdmin, '/w status')
+    && has(allPublic, '/w status')
+    && !has(allPublic, '/w mode')
+    && has(allAdmin, '/w mode')
     && !has(allAdmin, '/w exp')
     && has(allOwner, '/w exp'),
     'g16 summaries cumulative per audience (public ⊂ group_admin ⊂ owner)',
     `public=${allPublic ? allPublic.content.length : 0} admin=${allAdmin ? allAdmin.content.length : 0} owner=${allOwner ? allOwner.content.length : 0}`,
   );
   check(
-    osuPublic && has(osuPublic, '/w osu bind'),
+    osuPublic && has(osuPublic, '/w bind') && has(osuPublic, '/w info') && has(osuPublic,'/w update'),
     'g16 osu summary keeps canonical osu commands',
     `osuPublic=${osuPublic ? osuPublic.content.length : 0}`,
   );

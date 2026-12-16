@@ -1,108 +1,75 @@
-// Owner-command handlers for /preset, /group, and /rate|/cooldown|/mode|/status.
-// Behavior-preserving decomposition of server/bot/ownerCommands.ts.
 import { readDb, updateDb, nowIso } from '../../store.js';
 import { getGroup } from '../gate.js';
-import { setBotPaused } from '../../health.js';
-import { getGroupProfile, updateGroupProfile, clearGroupProfile, hasGroupProfileContent } from '../groupProfile.js';
-import { sendForwardText } from '../reply.js';
+import { sendCommandCard } from './cards.js';
+import { randomImageConfig } from '../randomImages.js';
+import { participationStatus } from '../social/policy.js';
+import { getGroupProfile, updateGroupProfile, hasGroupProfileContent } from '../groupProfile.js';
 import type { OwnerHandlerContext, OwnerCommandResult } from './types.js';
-
-export async function ownerPresetHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
-  const { event, sendMessage, parts, subCommand } = ctx;
-  const presetName = subCommand || (parts[2] || '').toLowerCase();
-  const presets = {
-    class: { mode: 'silent', maxPerHour: 0, cooldownSec: 300, groupProfileAutoUpdate: false, globalPaused: false, label: '上课/会议：完全静默，不回复' },
-    away: { mode: 'silent', maxPerHour: 3, cooldownSec: 120, groupProfileAutoUpdate: false, globalPaused: false, label: '出门/忙：极少回复，只在@时可能回' },
-    sleep: { mode: 'silent', maxPerHour: 0, cooldownSec: 600, groupProfileAutoUpdate: false, globalPaused: true, label: '睡觉：全局暂停' },
-    active: { mode: 'natural', maxPerHour: 30, cooldownSec: 15, groupProfileAutoUpdate: true, globalPaused: false, label: '活跃聊天：自然参与，自动画像' },
-    silent: { mode: 'light', maxPerHour: 10, cooldownSec: 60, groupProfileAutoUpdate: true, globalPaused: false, label: '安静挂机：轻度参与，保持画像更新' },
-    debug: { mode: 'mention', maxPerHour: 60, cooldownSec: 5, groupProfileAutoUpdate: true, globalPaused: false, label: '调试：高频回复，只在@模式' },
-  };
-  const preset = presets[presetName];
-  if (!preset) {
-    const list = Object.entries(presets).map(([k, v]) => `/w preset ${k} — ${v.label}`).join('\n');
-    const reply = `可用预设：\n${list}`;
-    if (sendMessage) await sendMessage(event, reply);
-    return { replied: Boolean(sendMessage), reason: reply };
-  }
-  const db = readDb();
-  const group = getGroup(db, event.groupId);
-  const oldMode = group?.mode || 'mention';
-  const oldRate = group?.maxPerHour || 20;
-  const oldCooldown = group?.cooldownSec || 30;
-  updateDb((draft) => {
-    const g = draft.groups.find((entry) => String(entry.groupId) === String(event.groupId));
-    if (g) {
-      g.mode = preset.mode;
-      g.maxPerHour = preset.maxPerHour;
-      g.cooldownSec = preset.cooldownSec;
-      g.updatedAt = nowIso();
-    }
-    draft.settings.groupProfileAutoUpdate = preset.groupProfileAutoUpdate !== false;
-    draft.settings.globalPaused = preset.globalPaused;
-    setBotPaused(preset.globalPaused);
-  });
-  const reply = `已切换为「${preset.label}」\n回复模式：${oldMode} → ${preset.mode}\n每小时上限：${oldRate} → ${preset.maxPerHour}\n冷却：${oldCooldown} → ${preset.cooldownSec} 秒`;
-  if (sendMessage) await sendMessage(event, reply);
-  return { replied: Boolean(sendMessage), reason: `预设：${presetName}` };
-}
 
 export async function ownerGroupHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
   const { event, sendMessage, parts, subCommand } = ctx;
-  // /w group profile show/update/clear/on/off
+  // /w group profile show/update/on/off
   if (subCommand === 'profile') {
     const profileAction = (parts[3] || '').toLowerCase();
     const db = readDb();
     if (profileAction === 'show') {
       const gp = getGroupProfile(db, event.groupId);
-      if (!gp) { const reply = '这个群还没有群聊画像。用 /w group profile update 生成。'; if (sendMessage) await sendMessage(event, reply); return { replied: Boolean(sendMessage), reason: reply }; }
-      if (!hasGroupProfileContent(gp)) {
-        const pending = Number(gp.pendingMessageCount || 0);
-        const failed = gp.lastUpdateStatus === 'failed' && gp.lastUpdateError ? `\n上次自动更新失败：${gp.lastUpdateError}` : '';
-        const reply = `这个群还没有有效群聊画像。已累计 ${pending} 条候选消息，可以用 /w group profile update 手动生成。${failed}`;
-        if (sendMessage) await sendMessage(event, reply);
-        return { replied: Boolean(sendMessage), reason: reply };
-      }
-      const text = `启用：${gp.enabled ? '是' : '否'}\n氛围：${gp.atmosphere || '无'}\n话题：${gp.topics || '无'}\n玩笑：${gp.humorStyle || '无'}\n节奏：${gp.pace || '无'}\n边界：${gp.boundaries || '无'}\n策略：${gp.botStrategy || '无'}\n置信：${Math.round(gp.confidence * 100)}% · ${gp.evidenceCount}条依据\n更新：${gp.updatedAt ? new Date(gp.updatedAt).toLocaleString('zh-CN') : '未知'}`;
-      if (sendMessage) await sendForwardText(sendMessage, event, '群聊画像', text);
-      return { replied: Boolean(sendMessage), reason: '显示群聊画像' };
+      const text = [
+        '本群画像 · ' + (gp?.enabled === false ? '停用' : '启用'),
+        gp && hasGroupProfileContent(gp) ? '已有画像' : '尚未生成',
+        '待整理 ' + (gp?.pendingMessageCount || 0) + ' 条',
+        '详细内容仅在 Desktop 展示。',
+      ].join('\n');
+      if (sendMessage) await sendMessage(event, text);
+      return { replied: !!sendMessage, reason: '查看本群画像状态' };
     }
     if (profileAction === 'update') {
       if (sendMessage) await sendMessage(event, '正在生成群聊画像…');
       try {
         const result = await updateGroupProfile(db, event.groupId);
-        if (!result.ok) { const reply = `群聊画像生成失败：${result.error}`; if (sendMessage) await sendMessage(event, reply); return { replied: Boolean(sendMessage), error: result.error, reason: reply }; }
-        if (sendMessage) await sendMessage(event, `群聊画像已更新（${result.sampleCount}条消息）。用 /w group profile show 查看。`);
+        if (!result.ok) {
+          const reply = '群聊画像更新失败，请在 Desktop 查看。';
+          if (sendMessage) await sendMessage(event, reply);
+          return { replied: Boolean(sendMessage), error: result.error, reason: reply };
+        }
+        if (sendMessage)
+          await sendMessage(
+            event,
+            `群聊画像已更新（${result.sampleCount}条消息）。用 /w group profile show 查看。`
+          );
         return { replied: Boolean(sendMessage), reason: '群聊画像已更新' };
       } catch (error) {
-        const reply = `群聊画像更新失败：${error.message}`;
+        const reply = '群聊画像更新失败，请在 Desktop 查看。';
         if (sendMessage) await sendMessage(event, reply);
         return { replied: Boolean(sendMessage), error: error.message, reason: reply };
       }
-    }
-    if (profileAction === 'clear') {
-      clearGroupProfile(event.groupId);
-      const reply = '已清除本群的群聊画像。';
-      if (sendMessage) await sendMessage(event, reply);
-      return { replied: Boolean(sendMessage), reason: reply };
     }
     if (profileAction === 'on' || profileAction === 'off') {
       updateDb((draft) => {
         if (!draft.groupProfiles) draft.groupProfiles = [];
         const gp = draft.groupProfiles.find((p) => String(p.groupId) === String(event.groupId));
         if (gp) gp.enabled = profileAction === 'on';
+        else
+          draft.groupProfiles.push({
+            groupId: String(event.groupId),
+            accountId: String(draft.settings.selfQq),
+            enabled: profileAction === 'on',
+            pendingMessageCount: 0,
+            createdAt: nowIso(),
+            updatedAt: nowIso(),
+          });
       });
       const reply = profileAction === 'on' ? '已启用群聊画像注入。' : '已停用群聊画像注入。';
       if (sendMessage) await sendMessage(event, reply);
       return { replied: Boolean(sendMessage), reason: reply };
     }
-    const reply = '用法：/w group profile show|update|clear|on|off';
+    const reply = '用法：/w group profile show|update|on|off';
     if (sendMessage) await sendMessage(event, reply);
     return { replied: Boolean(sendMessage), reason: reply };
   }
 
   if (subCommand !== 'add') {
-    const reply = '用法：/w group add [群名] 或 /w group profile show|update|clear|on|off';
+    const reply = '用法：/w group add [群名] 或 /w group profile show|update|on|off';
     if (sendMessage) await sendMessage(event, reply);
     return { replied: Boolean(sendMessage), reason: reply };
   }
@@ -113,7 +80,8 @@ export async function ownerGroupHandler(ctx: OwnerHandlerContext): Promise<Owner
     return { replied: Boolean(sendMessage), reason: reply };
   }
 
-  const groupName = parts.slice(3).join(' ').trim() || event.raw?.group_name || event.groupName || `群聊 ${event.groupId}`;
+  const groupName =
+    parts.slice(3).join(' ').trim() || event.raw?.group_name || event.groupName || `群聊 ${event.groupId}`;
   updateDb((draft) => {
     const existing = draft.groups.find((entry) => String(entry.groupId) === String(event.groupId));
     if (existing) {
@@ -129,7 +97,7 @@ export async function ownerGroupHandler(ctx: OwnerHandlerContext): Promise<Owner
         maxPerHour: 20,
         cooldownSec: 30,
         createdAt: nowIso(),
-        updatedAt: nowIso()
+        updatedAt: nowIso(),
       });
     }
     draft.adminActions.push({
@@ -139,7 +107,7 @@ export async function ownerGroupHandler(ctx: OwnerHandlerContext): Promise<Owner
       targetUserId: 'group',
       groupId: event.groupId,
       detail: `添加/启用活跃群聊：${groupName}`,
-      createdAt: nowIso()
+      createdAt: nowIso(),
     });
   });
 
@@ -160,59 +128,76 @@ export async function ownerGroupSettingsHandler(ctx: OwnerHandlerContext): Promi
   }
 
   if (command === '/status') {
-    const modeName = {
-      silent: '静默',
-      mention: '只在 @ 时回复',
-      light: '轻度参与',
-      natural: '自然群友',
-      osu: '仅 osu! 指令'
-    }[currentGroup.mode] || currentGroup.mode;
-    const reply = `本群参数：
-模式：${modeName}
-每小时最多回复：${currentGroup.maxPerHour}
-发言冷却：${currentGroup.cooldownSec} 秒`;
-    if (sendMessage) await sendMessage(event, reply);
+    const modeName =
+      {
+        silent: '静默',
+        mention: '只在 @ 时回复',
+        light: '轻度参与',
+        natural: '自然群友',
+        osu: '仅 osu! 指令',
+      }[currentGroup.mode] || currentGroup.mode;
+    const enabled = db.settings.llmEnabled !== false;
+    const participation = participationStatus(db, currentGroup);
+    const interactive = enabled && !db.settings.globalPaused && !['silent', 'osu'].includes(participation.mode);
+    const on = (v: boolean) => (v ? '开启' : '关闭');
+    const rows = [
+      ['本群模式', modeName],
+      ['LLM', on(enabled)],
+      ['全局暂停', on(db.settings.globalPaused)],
+      ['自然接话', on(['light', 'natural'].includes(participation.mode))],
+      ['生图', on(interactive && currentGroup.pippiDrawEnabled === true)],
+      ['随机图片', on(randomImageConfig(db).enabled && currentGroup.randomImageEnabled === true)],
+      ['osu! 指令', '本群开放'],
+      ['回复上限', currentGroup.maxPerHour + ' 次 / 小时'],
+      ['冷却', currentGroup.cooldownSec + ' 秒'],
+    ];
+    await sendCommandCard(ctx, '本群状态', 'ROOM', rows);
     return { replied: Boolean(sendMessage), reason: '显示群运行参数' };
   }
 
+  const arg = ctx.subCommand;
+  const integer = /^\d+$/.test(arg) ? Number(arg) : NaN;
+  const ok =
+    parts.length === 3 &&
+    (command === '/mode'
+      ? ['silent', 'mention', 'light', 'natural', 'osu'].includes(arg)
+      : command === '/rate'
+        ? integer >= 1 && integer <= 200
+        : command === '/cooldown'
+          ? integer >= 0 && integer <= 600
+          : ['on', 'off'].includes(arg));
+  if (!ok) {
+    const reply = '参数不正确，请用 /w help ' + command.slice(1) + ' 查看用法。';
+    if (sendMessage) await sendMessage(event, reply);
+    return { replied: !!sendMessage, reason: reply, status: 'invalid' };
+  }
   let reply = '';
   updateDb((draft) => {
     const group = draft.groups.find((entry) => String(entry.groupId) === String(event.groupId));
     if (!group) return;
-
     if (command === '/rate') {
-      const value = Number(parts[2]);
-      if (!Number.isFinite(value) || value < 1 || value > 200) {
-        reply = '用法：/wuxin rate 20。范围 1 到 200。';
-        return;
-      }
-      group.maxPerHour = Math.round(value);
-      reply = `已设置本群每小时最多回复 ${group.maxPerHour} 次。`;
+      group.maxPerHour = integer;
+      reply = '已设置本群每小时最多回复 ' + integer + ' 次。';
     }
-
     if (command === '/cooldown') {
-      const value = Number(parts[2]);
-      if (!Number.isFinite(value) || value < 0 || value > 600) {
-        reply = '用法：/wuxin cooldown 30。范围 0 到 600 秒。';
-        return;
-      }
-      group.cooldownSec = Math.round(value);
-      reply = `已设置本群发言冷却 ${group.cooldownSec} 秒。`;
+      group.cooldownSec = integer;
+      reply = '已设置本群发言冷却 ' + integer + ' 秒。';
     }
-
     if (command === '/mode') {
-      const value = String(parts[2] || '').toLowerCase();
-      const allowed = ['silent', 'mention', 'light', 'natural', 'osu'];
-      if (!allowed.includes(value)) {
-        reply = '用法：/wuxin mode silent|mention|light|natural|osu。';
-        return;
-      }
-      group.mode = value;
-      reply = value === 'osu'
-        ? '已启用仅 osu! 指令模式：普通消息不会进入 LLM、聊天上下文或画像系统。使用 /w mode natural 等指令退出。'
-        : `已设置本群回复模式为 ${value}。`;
+      group.mode = arg;
+      reply =
+        arg === 'osu'
+          ? '已启用仅 osu! 指令模式，普通消息不会进入 LLM、聊天上下文或画像系统。用 /w mode mention 退出。'
+          : '已设置本群回复模式为 ' + arg + '。';
     }
-
+    if (command === '/draw') {
+      group.pippiDrawEnabled = arg === 'on';
+      reply = '本群生图开关已' + (arg === 'on' ? '开启' : '关闭') + '。';
+    }
+    if (command === '/image') {
+      group.randomImageEnabled = arg === 'on';
+      reply = '本群随机图开关已' + (arg === 'on' ? '开启' : '关闭') + '。';
+    }
     group.updatedAt = nowIso();
     draft.adminActions.push({
       id: crypto.randomUUID(),
@@ -221,7 +206,7 @@ export async function ownerGroupSettingsHandler(ctx: OwnerHandlerContext): Promi
       targetUserId: 'group',
       groupId: event.groupId,
       detail: reply,
-      createdAt: nowIso()
+      createdAt: nowIso(),
     });
   });
 

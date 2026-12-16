@@ -176,7 +176,8 @@ try {
   legacy.settings.commandPermissions = { search: 'owner' };
   const migrated = normalizeDb(legacy);
   assert.ok(!('searchProvider' in migrated.settings), 'retired configuration must be discarded on loading');
-  assert.equal(migrated.settings.commandPermissions.sysfacts, 'owner', 'shared sysfacts permission must retain its restriction');
+  assert.ok(!('sysfacts' in migrated.settings.commandPermissions), 'retired search cannot restore the global sysfacts command');
+  assert.equal(migrated.settings.commandPermissions.modelSet,'owner','legacy settings cannot lower the private model switch');
   assert.ok(!('search' in migrated.settings.commandPermissions));
   updateDb(db => { db.settings.osuSearchEnabled = false; });
   const beforeDisabled = requests.length;

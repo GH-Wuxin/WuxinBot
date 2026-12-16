@@ -177,6 +177,7 @@ test('a burst of obsolete edits cannot crowd out the latest request or cancel ot
   seed();
   const groups = Array.from({ length: 10 }, (_, i) => String(82000 + i));
   updateDb(db => {
+    db.groups = groups.map(groupId => ({ ...db.groups[0], groupId }));
     db.users = groups.map(groupId => ({ ...db.users[0], groupId }));
   });
   respond = body => ({
@@ -202,15 +203,16 @@ test('a burst of obsolete edits cannot crowd out the latest request or cancel ot
   assert.equal(requests.length, 15, 'only the final non-clear submissions need a model call');
 });
 
-test('editing a prompt from QQ keeps paragraphs, examples and the previous text on append', async () => {
+test('global prompt changes from QQ cannot overwrite or append to the Desktop supplement', async () => {
   seed();
+  const before=readDb().settings.personalityPrompt;
   const first = '第一行  保留空格\n\n  第二行 query_osu';
   const extra = '看不到图片时\n  先问清楚。';
   for (const command of ['/w prompt set ' + first, '/wuxin prompt add\n' + extra]) {
     const e = { ...event(command), userId: '90001' };
     await processIncoming(e, async () => ({ outcome: 'confirmed_success', messageId: 'edit-' + e.messageId }));
   }
-  assert.equal(readDb().settings.personalityPrompt, first + '\n\n' + extra);
+  assert.equal(readDb().settings.personalityPrompt, before);
 });
 
 test('wire prompts preserve the authored supplement in both modes, with or without vision', async () => {

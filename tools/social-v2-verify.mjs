@@ -224,7 +224,7 @@ await test('ranking command defaults to room or private global and escapes nickn
   await ownerAffinityRankHandler(ctx);
   await ownerAffinityRankHandler({ ...ctx, commandArgs: '全局' });
   await ownerAffinityRankHandler({ ...ctx, event: { ...ctx.event, type: 'private' } });
-  assert.match(sent[0], /本群（1 人）/); assert.match(sent[1], /全局（2 人）/); assert.match(sent[2], /全局（2 人）/);
+  assert.match(sent[0], /本群（1 人）/); assert.match(sent[1], /仅限所有者私聊/); assert.doesNotMatch(sent[1], /10004/); assert.match(sent[2], /全局（2 人）/);
   assert.ok(!sent[0].includes('[CQ:')); assert.ok(!sent[0].includes('\n伪造第二行'));
 });
 await test('query is read-only, creates no unknown member, leaks no other-room summary', async () => {

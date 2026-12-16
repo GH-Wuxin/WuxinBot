@@ -1,3 +1,4 @@
+import { allowedInOsuMode, matchOwnerCommand } from './commands/owner.meta.js';
 // Inbound adapter/context helpers: QQ event adaptation, quote/image collection,
 // admission preview and small delivery/level-up formatting helpers.
 import crypto from 'node:crypto';
@@ -139,10 +140,17 @@ export async function decideReply({ db, group, userPolicy, text, mentioned, user
 export function oneBotToInternal(event) {
   // Internal event shape used by the bot engine. Keep fields stringified because
   // QQ ids can exceed safe integer habits and are easier to compare as strings.
-  const text = normalizeMessage(event.raw_message || event.message);
+  let text = normalizeMessage(event.raw_message || event.message);
   let images = extractImageInputs(event.message || event.raw_message);
   const replyMessageId = extractReplyMessageId(event.message || event.raw_message);
   let quotedMessage;
+  // NapCat may insert an @ for the quoted author. Only the two explicit
+  // quote readers accept it as a prefix, never a setting or policy change.
+  if (replyMessageId) {
+    const bare=text.replace(/^(?:\[CQ:at,qq=\d+(?:,[^\]]*)?\]\s*)+/, '');
+    const [prefix,action]=bare.split(/\s+/,2);
+    if (['/w','/wuxin'].includes(prefix.toLowerCase()) && ['why','summarize'].includes(action?.toLowerCase())) text=bare;
+  }
 
   // If the user quoted a message, try to include images from the quoted message.
   // This handles: user replies to an image message and @bots.
@@ -235,10 +243,10 @@ export function recentImageToolForTurn(db, event) {
  */
 export function allowedByOsuCommandOnlyMode(event, quickMatch = null) {
   const text = String(event?.text || '').trim();
-  const ownerCommand = /^\/w(?:uxin)?\s+([^\s]+)/i.exec(text)?.[1]?.toLowerCase() || '';
-  // `/w info` is the deterministic player Skill Profiler command. It must
-  // remain reachable in osu-only groups just like `/w skill`; otherwise the
-  // hard ingress gate discards it before the owner dispatcher can run.
-  if (ownerCommand) return ['osu', 'skill', 'info', 'update', 'compare', 'cd', 'mode'].includes(ownerCommand);
+  const parts = text.split(/\s+/);
+  if (['/w','/wuxin'].includes(parts[0].toLowerCase())) {
+    const entry = matchOwnerCommand(parts);
+    return entry ? allowedInOsuMode(entry) : parts[1]?.toLowerCase() === 'osu';
+  }
   return quickMatch?.def?.kind === 'osu';
 }

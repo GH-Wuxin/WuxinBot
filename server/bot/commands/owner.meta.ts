@@ -1,288 +1,260 @@
-// Wuxin (/w) command metadata — pure (v4 single-source plan).
-//
-// OWNER_PERMISSION_POLICY is the single local table for:
-//   - the normalized help/KB-facing permission/visibility/discoverability
-//   - OWNER_DEFAULT_COMMAND_PERMISSIONS mirrors the runtime role defaults
-//     (server/store.ts defaultCommandPermissions) without importing store.ts
-// so dispatch and help rendering can both derive from this module.
-import type {
-  CommandDiscoverability,
-  CommandExecution,
-  CommandPermission,
-  CommandStatus,
-  CommandVisibility,
-} from './types.js';
+// Pure data shared by Desktop, the QQ router, help, KB and Pippi's tools.
+import type { CommandDiscoverability, CommandPermission, CommandVisibility } from './types.js';
+import type { OwnerHandlerKey } from './types.js';
 
-export interface OwnerCommandMeta {
-  id: string;
-  commandPath: string;
-  group: string;
-  syntax: string;
-  description: string;
-  permissionKey: string;
-  permission: CommandPermission;
-  visibility: CommandVisibility;
-  discoverability: CommandDiscoverability;
-  status: CommandStatus;
-  execution: CommandExecution;
-  tags?: string[];
-  implementationRefs?: { path: string; symbol: string }[];
-}
-
-interface OwnerPermissionPolicy {
-  /** Runtime default role id, mirroring store.ts defaultCommandPermissions. */
-  defaultPermissionRole: string;
-  /** Help/KB-facing normalized permission. */
-  permission: CommandPermission;
-  visibility: CommandVisibility;
-  discoverability: CommandDiscoverability;
-}
-
-/** Single source for owner-command permission/visibility derivation. */
-export const OWNER_PERMISSION_POLICY: Record<string, OwnerPermissionPolicy> = {
-  affinity: { defaultPermissionRole: 'owner', permission: 'owner', visibility: 'owner', discoverability: 'direct_only' },
-  affinityRank: { defaultPermissionRole: 'owner', permission: 'owner', visibility: 'owner', discoverability: 'direct_only' },
-  ownerDirective: { defaultPermissionRole: 'owner', permission: 'owner', visibility: 'owner', discoverability: 'direct_only' },
-  help: { defaultPermissionRole: 'guest', permission: 'all', visibility: 'public', discoverability: 'listed' },
-  my: { defaultPermissionRole: 'guest', permission: 'all', visibility: 'public', discoverability: 'listed' },
-  ping: { defaultPermissionRole: 'guest', permission: 'all', visibility: 'public', discoverability: 'listed' },
-  why: { defaultPermissionRole: 'guest', permission: 'all', visibility: 'public', discoverability: 'listed' },
-  lv: { defaultPermissionRole: 'guest', permission: 'all', visibility: 'public', discoverability: 'listed' },
-  top: { defaultPermissionRole: 'guest', permission: 'all', visibility: 'public', discoverability: 'listed' },
-  me: { defaultPermissionRole: 'trusted', permission: 'all', visibility: 'public', discoverability: 'listed' },
-  nick: { defaultPermissionRole: 'trusted', permission: 'all', visibility: 'public', discoverability: 'listed' },
-  style: { defaultPermissionRole: 'trusted', permission: 'all', visibility: 'public', discoverability: 'listed' },
-  profile: { defaultPermissionRole: 'admin', permission: 'group_admin', visibility: 'public', discoverability: 'direct_only' },
-  summarize: { defaultPermissionRole: 'guest', permission: 'all', visibility: 'public', discoverability: 'listed' },
-  summarizeLarge: { defaultPermissionRole: 'admin', permission: 'group_admin', visibility: 'public', discoverability: 'direct_only' },
-  status: { defaultPermissionRole: 'admin', permission: 'group_admin', visibility: 'public', discoverability: 'direct_only' },
-  rate: { defaultPermissionRole: 'admin', permission: 'group_admin', visibility: 'public', discoverability: 'direct_only' },
-  cooldown: { defaultPermissionRole: 'admin', permission: 'group_admin', visibility: 'public', discoverability: 'direct_only' },
-  mode: { defaultPermissionRole: 'admin', permission: 'group_admin', visibility: 'public', discoverability: 'direct_only' },
-  modelShow: { defaultPermissionRole: 'admin', permission: 'group_admin', visibility: 'public', discoverability: 'direct_only' },
-  modelSet: { defaultPermissionRole: 'admin', permission: 'group_admin', visibility: 'public', discoverability: 'direct_only' },
-  // 全局开关：停的是所有群和私聊，不能按"群管理员"授权。群内静音用 /w mode。
-  pause: { defaultPermissionRole: 'owner', permission: 'owner', visibility: 'owner', discoverability: 'direct_only' },
-  sysfacts: { defaultPermissionRole: 'admin', permission: 'group_admin', visibility: 'public', discoverability: 'direct_only' },
-  thinking: { defaultPermissionRole: 'admin', permission: 'group_admin', visibility: 'public', discoverability: 'direct_only' },
-  promptShow: { defaultPermissionRole: 'admin', permission: 'group_admin', visibility: 'public', discoverability: 'direct_only' },
-  promptEdit: { defaultPermissionRole: 'admin', permission: 'group_admin', visibility: 'public', discoverability: 'direct_only' },
-  promptSavebase: { defaultPermissionRole: 'owner', permission: 'owner', visibility: 'owner', discoverability: 'direct_only' },
-  note: { defaultPermissionRole: 'owner', permission: 'owner', visibility: 'owner', discoverability: 'direct_only' },
-  groupProfileShow: { defaultPermissionRole: 'admin', permission: 'group_admin', visibility: 'public', discoverability: 'direct_only' },
-  groupProfileEdit: { defaultPermissionRole: 'admin', permission: 'group_admin', visibility: 'public', discoverability: 'direct_only' },
-  relationshipShow: { defaultPermissionRole: 'admin', permission: 'group_admin', visibility: 'public', discoverability: 'direct_only' },
-  relationshipEdit: { defaultPermissionRole: 'admin', permission: 'group_admin', visibility: 'public', discoverability: 'direct_only' },
-  // 预设会改 globalPaused / groupProfileAutoUpdate，都是全局开关。
-  preset: { defaultPermissionRole: 'owner', permission: 'owner', visibility: 'owner', discoverability: 'direct_only' },
-  profileRetry: { defaultPermissionRole: 'admin', permission: 'group_admin', visibility: 'public', discoverability: 'direct_only' },
-  recalc: { defaultPermissionRole: 'guest', permission: 'all', visibility: 'public', discoverability: 'listed' },
-  groupAdd: { defaultPermissionRole: 'owner', permission: 'owner', visibility: 'owner', discoverability: 'direct_only' },
-  memberPolicy: { defaultPermissionRole: 'owner', permission: 'owner', visibility: 'owner', discoverability: 'direct_only' },
-  exp: { defaultPermissionRole: 'owner', permission: 'owner', visibility: 'owner', discoverability: 'direct_only' },
-  osuBind: { defaultPermissionRole: 'guest', permission: 'all', visibility: 'public', discoverability: 'listed' },
-  info: { defaultPermissionRole: 'guest', permission: 'all', visibility: 'public', discoverability: 'listed' },
-  osuUpdate: { defaultPermissionRole: 'guest', permission: 'all', visibility: 'public', discoverability: 'listed' },
-  osuClearBind: { defaultPermissionRole: 'guest', permission: 'all', visibility: 'public', discoverability: 'listed' },
-  osuClearCache: { defaultPermissionRole: 'owner', permission: 'owner', visibility: 'owner', discoverability: 'direct_only' },
-  osuClearCooldown: { defaultPermissionRole: 'owner', permission: 'owner', visibility: 'owner', discoverability: 'direct_only' },
-  osuClearRecommend: { defaultPermissionRole: 'owner', permission: 'owner', visibility: 'owner', discoverability: 'direct_only' },
-  osuHelp: { defaultPermissionRole: 'guest', permission: 'all', visibility: 'public', discoverability: 'listed' },
-  skill: { defaultPermissionRole: 'guest', permission: 'all', visibility: 'public', discoverability: 'listed' },
-  skillFeedback: { defaultPermissionRole: 'guest', permission: 'all', visibility: 'public', discoverability: 'listed' },
+export const memberPolicies = {
+  op: 'admin',
+  deop: 'normal',
+  ban: 'blocked',
+  unban: 'normal',
+  trust: 'whitelist',
+  focus: 'priority',
+  quiet: 'muted',
+  normal: 'normal',
+} as const;
+const memberAliases = {
+  设管理员: 'op',
+  取消管理员: 'deop',
+  拉黑: 'ban',
+  取消拉黑: 'unban',
+  白名单: 'trust',
+  重点关注: 'focus',
+  少回应: 'quiet',
+  正常: 'normal',
 };
-
-/** Pure mirror of store.ts defaultCommandPermissions for owner dispatch. */
-export const OWNER_DEFAULT_COMMAND_PERMISSIONS: Record<string, string> = Object.fromEntries(
-  Object.entries(OWNER_PERMISSION_POLICY).map(([key, policy]) => [key, policy.defaultPermissionRole]),
-);
-
-function permFromKey(key: string): CommandPermission {
-  return OWNER_PERMISSION_POLICY[key]?.permission || 'group_admin';
-}
-
-function visibilityFor(key: string): CommandVisibility {
-  return OWNER_PERMISSION_POLICY[key]?.visibility || 'public';
-}
-
-function discoverabilityFor(key: string): CommandDiscoverability {
-  return OWNER_PERMISSION_POLICY[key]?.discoverability || 'direct_only';
-}
-
-const P = (key: string) => ({
-  permission: permFromKey(key),
-  visibility: visibilityFor(key),
-  discoverability: discoverabilityFor(key),
-});
-
-export const OWNER_COMMANDS: OwnerCommandMeta[] = [
-  { id: 'affinityRank', commandPath: '/好感榜', group: '关系与指令', syntax: '/w 好感榜 [全局]（别名 好感排名、affinity-top）', description: '按好感降序排名，同分并列，Owner 单列特殊；仅真实 Owner', permissionKey: 'affinityRank', ...P('affinityRank'), status: 'active', execution: { kind: 'local', handlerKey: 'affinityRank' } },
-  { id: 'affinity', commandPath: '/好感度', group: '关系与指令', syntax: '/w 好感度 [@成员或QQ]（别名 affinity）', description: '只读查询 Pippi 好感与本会话情绪，仅真实 Owner', permissionKey: 'affinity', ...P('affinity'), status: 'active', execution: { kind: 'local', handlerKey: 'affinity' } },
-  { id: 'ownerDirective', commandPath: '/指令', group: '关系与指令', syntax: '/w 指令 set 名称 内容 | revoke 名称 | list', description: 'Owner 保存或撤销当前会话长期指令，别名 directive', permissionKey: 'ownerDirective', ...P('ownerDirective'), status: 'active', execution: { kind: 'local', handlerKey: 'ownerDirective' } },
-  { id: 'lv', commandPath: '/lv', group: '等级', syntax: '/w lv (@某人)', description: '查看等级经验', permissionKey: 'lv', ...P('lv'), status: 'active', execution: { kind: 'local', handlerKey: 'lv' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'exp', commandPath: '/exp', group: '等级', syntax: '/w exp @某人 add/set/reset', description: '管理群友经验（仅 owner）', permissionKey: 'exp', ...P('exp'), status: 'active', execution: { kind: 'local', handlerKey: 'exp' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'top', commandPath: '/top', group: '等级', syntax: '/w top', description: '查看群内等级排行榜', permissionKey: 'top', ...P('top'), status: 'active', execution: { kind: 'local', handlerKey: 'top' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'nick', commandPath: '/nick', group: '等级', syntax: '/w nick 称呼 / nick @某人 称呼', description: '自定义 pippi 对你的称呼', permissionKey: 'nick', ...P('nick'), status: 'active', execution: { kind: 'local', handlerKey: 'nick' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'style', commandPath: '/style', group: '等级', syntax: '/w style 内容 / style @某人 内容', description: '设置个人交互风格', permissionKey: 'style', ...P('style'), status: 'active', execution: { kind: 'local', handlerKey: 'style' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'me', commandPath: '/me', group: '等级', syntax: '/w me', description: '查看 pippi 对你的画像', permissionKey: 'me', ...P('me'), status: 'active', execution: { kind: 'local', handlerKey: 'me' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'memberPolicy', commandPath: '/op', group: '成员管理', syntax: '/w op/deop/ban/unban/trust/focus/quiet/normal @某人', description: '成员权限策略：管理员、黑名单、优先回应、重点关注、少回应', permissionKey: 'memberPolicy', ...P('memberPolicy'), status: 'active', execution: { kind: 'local', handlerKey: 'memberPolicy' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'note', commandPath: '/note', group: '备注与画像', syntax: '/w note @某人 内容/show/clear', description: '成员备注管理', permissionKey: 'note', ...P('note'), status: 'active', execution: { kind: 'local', handlerKey: 'note' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'profile', commandPath: '/profile', group: '备注与画像', syntax: '/w profile (@某人) show/samples/retry/rule/clear', description: '画像管理：更新、查看、依据、重算、约束、清除', permissionKey: 'profile', ...P('profile'), status: 'active', execution: { kind: 'local', handlerKey: 'profile' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'promptShow', commandPath: '/prompt', group: '人设', syntax: '/w prompt show', description: '查看人设摘要', permissionKey: 'promptShow', ...P('promptShow'), status: 'active', execution: { kind: 'local', handlerKey: 'promptShow' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'promptEdit', commandPath: '/prompt', group: '人设', syntax: '/w prompt add/set/reset', description: '编辑人设：追加、覆盖、重置基线', permissionKey: 'promptEdit', ...P('promptEdit'), status: 'active', execution: { kind: 'local', handlerKey: 'promptEdit' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'promptSavebase', commandPath: '/prompt', group: '人设', syntax: '/w prompt savebase', description: '把当前人设保存为基线（仅 owner）', permissionKey: 'promptSavebase', ...P('promptSavebase'), status: 'active', execution: { kind: 'local', handlerKey: 'promptSavebase' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'groupAdd', commandPath: '/group', group: '群聊设置', syntax: '/w group add [群名]', description: '把当前群加入 bot 管理（仅 owner）', permissionKey: 'groupAdd', ...P('groupAdd'), status: 'active', execution: { kind: 'local', handlerKey: 'groupAdd' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'groupProfileShow', commandPath: '/group', group: '群聊设置', syntax: '/w group profile show', description: '查看群画像', permissionKey: 'groupProfileShow', ...P('groupProfileShow'), status: 'active', execution: { kind: 'local', handlerKey: 'groupProfileShow' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'groupProfileEdit', commandPath: '/group', group: '群聊设置', syntax: '/w group profile update/clear/on/off', description: '群画像管理：更新、清除、开关', permissionKey: 'groupProfileEdit', ...P('groupProfileEdit'), status: 'active', execution: { kind: 'local', handlerKey: 'groupProfileEdit' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'rate', commandPath: '/rate', group: '群聊设置', syntax: '/w rate 数字', description: '设置每小时回复上限', permissionKey: 'rate', ...P('rate'), status: 'active', execution: { kind: 'local', handlerKey: 'rate' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'cooldown', commandPath: '/cooldown', group: '群聊设置', syntax: '/w cooldown 秒数', description: '设置发言冷却', permissionKey: 'cooldown', ...P('cooldown'), status: 'active', execution: { kind: 'local', handlerKey: 'cooldown' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'mode', commandPath: '/mode', group: '群聊设置', syntax: '/w mode silent|mention|light|natural|osu', description: '设置群回复模式；osu 为仅 osu! 指令', permissionKey: 'mode', ...P('mode'), status: 'active', execution: { kind: 'local', handlerKey: 'mode' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'status', commandPath: '/status', group: '群聊设置', syntax: '/w status', description: '查看群参数', permissionKey: 'status', ...P('status'), status: 'active', execution: { kind: 'local', handlerKey: 'status' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'modelShow', commandPath: '/model', group: '模型与搜索', syntax: '/w model show/list', description: '查看模型列表与当前模型', permissionKey: 'modelShow', ...P('modelShow'), status: 'active', execution: { kind: 'local', handlerKey: 'modelShow' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'modelSet', commandPath: '/model', group: '模型与搜索', syntax: '/w model 模型名', description: '切换当前模型', permissionKey: 'modelSet', ...P('modelSet'), status: 'active', execution: { kind: 'local', handlerKey: 'modelSet' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'thinking', commandPath: '/thinking', group: '模型与搜索', syntax: '/w thinking off|simple|detail|slow [ms]|status', description: '思考提示模式', permissionKey: 'thinking', ...P('thinking'), status: 'active', execution: { kind: 'local', handlerKey: 'thinking' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'sysfacts', commandPath: '/sysfacts', group: '模型', syntax: '/w sysfacts on/off', description: '纯人设模式（关闭系统事实注入）', permissionKey: 'sysfacts', ...P('sysfacts'), status: 'active', execution: { kind: 'local', handlerKey: 'sysfacts' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'summarize', commandPath: '/summarize', group: '模型与搜索', syntax: '/w summarize 条数', description: '总结群聊', permissionKey: 'summarize', ...P('summarize'), status: 'active', execution: { kind: 'local', handlerKey: 'summarize' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'preset', commandPath: '/preset', group: '系统', syntax: '/w preset class|away|sleep|active|silent|debug', description: '场景预设', permissionKey: 'preset', ...P('preset'), status: 'active', execution: { kind: 'local', handlerKey: 'preset' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'pause', commandPath: '/pause', group: '系统', syntax: '/w pause / resume', description: '暂停 / 恢复回复', permissionKey: 'pause', ...P('pause'), status: 'active', execution: { kind: 'local', handlerKey: 'pause' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'resume', commandPath: '/resume', group: '系统', syntax: '/w resume', description: '恢复回复', permissionKey: 'pause', ...P('pause'), status: 'active', execution: { kind: 'local', handlerKey: 'resume' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'why', commandPath: '/why', group: '系统', syntax: '/w why', description: '解释最近为什么回复或没回复', permissionKey: 'why', ...P('why'), status: 'active', execution: { kind: 'local', handlerKey: 'why' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'help', commandPath: '/help', group: '系统', syntax: '/w help 或 /w help 分组名', description: '查看指令帮助', permissionKey: 'help', ...P('help'), status: 'active', execution: { kind: 'local', handlerKey: 'help' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'ping', commandPath: '/ping', group: '系统', syntax: '/w ping', description: '检查 pippi 是否在线', permissionKey: 'ping', ...P('ping'), status: 'active', execution: { kind: 'local', handlerKey: 'ping' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'my', commandPath: '/my', group: '系统', syntax: '/w my', description: '查看自己的权限与可用指令', permissionKey: 'my', ...P('my'), status: 'active', execution: { kind: 'local', handlerKey: 'my' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'recalc', commandPath: '/recalc', group: '系统', syntax: '/w recalc', description: '查看全局重算进度', permissionKey: 'recalc', ...P('recalc'), status: 'active', execution: { kind: 'local', handlerKey: 'recalc' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'refresh', commandPath: '/refresh', group: '系统', syntax: '/w refresh', description: '触发全局重算（仅 owner）', permissionKey: 'memberPolicy', ...P('memberPolicy'), status: 'active', execution: { kind: 'local', handlerKey: 'refresh' }, implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }] },
-  { id: 'osuHelp', commandPath: '/osu', group: 'osu!', syntax: '/w osu help', description: 'osu! 命令帮助', permissionKey: 'osuHelp', ...P('osuHelp'), status: 'active', execution: { kind: 'local', handlerKey: 'osu.help' }, implementationRefs: [{ path: 'server/osu/commands.ts', symbol: 'handleOsuCommand' }] },
-  { id: 'osuBind', commandPath: '/osu', group: 'osu!', syntax: '/w osu bind <osu用户名>', description: '绑定 osu! 账号', permissionKey: 'osuBind', ...P('osuBind'), status: 'active', execution: { kind: 'local', handlerKey: 'osu.bind' }, implementationRefs: [{ path: 'server/osu/commands.ts', symbol: 'handleOsuCommand' }] },
-  { id: 'info', commandPath: '/info', group: 'osu!', syntax: '/w info [玩家名或 p:[完整玩家名或ID]]', description: '生成基于 BP50 的 Skill Profiler 玩家画像', permissionKey: 'info', ...P('info'), status: 'active', execution: { kind: 'local', handlerKey: 'info' }, implementationRefs: [{ path: 'server/bot/owner/skill.ts', symbol: 'ownerInfoHandler' }] },
-  { id: 'skillCompare', commandPath: '/compare', group: 'osu!', syntax: '/w compare <玩家A> <玩家B>', description: '对比 Skill Profile 与 PP+；名字含空格可用 p:[完整玩家名或ID]；兼容 /w skill compare', permissionKey: 'skill', ...P('skill'), status: 'active', execution: { kind: 'local', handlerKey: 'skill' }, implementationRefs: [{ path: 'server/bot/owner/skill.ts', symbol: 'ownerSkillHandler' }] },
-  { id: 'osuUpdate', commandPath: '/update', group: 'osu!', syntax: '/w update [玩家名或 p:[完整玩家名或ID]]', description: '强制更新玩家资料、BP50 Skill Profile 和 PP+；默认更新自己绑定的玩家', permissionKey: 'osuUpdate', ...P('osuUpdate'), status: 'active', execution: { kind: 'local', handlerKey: 'playerUpdate' }, implementationRefs: [{ path: 'server/bot/owner/skill.ts', symbol: 'ownerPlayerUpdateHandler' }] },
-  { id: 'skill', commandPath: '/skill', group: 'osu!', syntax: '/w skill recent [玩家名或 p:[完整玩家名或ID]]；compare <玩家A> <玩家B>（空格/方括号名用 p:[完整玩家名或ID]）；<BP名次或BID> [+Mods]；<玩家名或 p:[完整玩家名或ID]> <BP名次>', description: '生成最近五天发挥画像、玩家对比图，或分析单张 BP/BID', permissionKey: 'skill', ...P('skill'), status: 'active', execution: { kind: 'local', handlerKey: 'skill' }, implementationRefs: [{ path: 'server/bot/owner/skill.ts', symbol: 'ownerSkillHandler' }] },
-  { id: 'skillFeedback', commandPath: '/cd', group: 'osu!', syntax: '/w cd <BID> [+Mods] <反馈>', description: '按 BID 与 Mod 反馈 Skill Profiler 判断；不写 Mod 表示 NM', permissionKey: 'skillFeedback', ...P('skillFeedback'), status: 'active', execution: { kind: 'local', handlerKey: 'skillFeedback' }, implementationRefs: [{ path: 'server/bot/owner/skill.ts', symbol: 'ownerSkillFeedbackHandler' }] },
-];
-
-export const OWNER_COMMANDS_BY_ID: Record<string, OwnerCommandMeta> = Object.fromEntries(
-  OWNER_COMMANDS.map((entry) => [entry.id, entry]),
-);
-
-/**
- * Hidden route metadata for commands that exist at runtime but must not change
- * `/w help` / `/w my` inventory. `/w relation` predates the descriptor catalog
- * and currently has no help entry.
- */
-export interface OwnerHiddenRouteMeta {
-  id: string;
-  commandPath: string;
-  permissionKey: string;
-  permission: CommandPermission;
-  visibility: 'hidden';
-  discoverability: 'hidden';
-  status: CommandStatus;
-  execution: CommandExecution;
-}
-
-export const OWNER_HIDDEN_ROUTES: OwnerHiddenRouteMeta[] = [
-  {
-    id: 'relationShow',
-    commandPath: '/relation',
-    permissionKey: 'relationshipShow',
-    permission: 'group_admin',
-    visibility: 'hidden',
-    discoverability: 'hidden',
-    status: 'active',
-    execution: { kind: 'local', handlerKey: 'relationShow' },
-  },
-  {
-    id: 'relationEdit',
-    commandPath: '/relation',
-    permissionKey: 'relationshipEdit',
-    permission: 'group_admin',
-    visibility: 'hidden',
-    discoverability: 'hidden',
-    status: 'active',
-    execution: { kind: 'local', handlerKey: 'relationEdit' },
-  },
-];
-
-export { permFromKey, visibilityFor, discoverabilityFor };
-
-/** Member-policy paths handled by ownerCommands policyMap (pure mirror). */
-const MEMBER_POLICY_PATHS = new Set([
-  '/op', '/deop', '/ban', '/unban', '/trust', '/focus', '/quiet', '/normal',
-  '/拉黑', '/取消拉黑', '/白名单', '/重点关注', '/少回应', '/正常', '/设管理员', '/取消管理员',
+export const POLICY_MAP = Object.fromEntries([
+  ...Object.entries(memberPolicies).map(([key, value]) => ['/' + key, value]),
+  ...Object.entries(memberAliases).map(([key, value]) => ['/' + key, memberPolicies[value]]),
 ]);
+export const isMemberPolicyCommand = (command: string) => Object.hasOwn(POLICY_MAP, command);
 
-/** Relationship-command aliases handled by owner/router.ts. */
-const OWNER_COMMAND_ALIASES: Record<string, string> = {
-  '/affinity': '/好感度',
-  '/好感排名': '/好感榜',
-  '/affinity-top': '/好感榜',
-  '/directive': '/指令',
+type Scope = 'any' | 'group' | 'private';
+type Role = 'guest' | 'admin' | 'owner';
+type Options = {
+  role?: Role;
+  scope?: Scope;
+  aliases?: string[];
+  key?: string;
+  handler?: OwnerHandlerKey;
+  level?: number;
+  needsLlm?: boolean;
+  example?: string;
 };
+const osu = 'osu!',
+  personal = '个人',
+  room = '群聊',
+  control = '管理',
+  system = '系统';
+function cmd(
+  id:
+    | OwnerHandlerKey
+    | 'osuUpdate'
+    | 'skillCompare'
+    | 'osuHelp'
+    | 'osuBind'
+    | 'osuClearBind'
+    | 'osuClearCache'
+    | 'osuClearRecommend'
+    | 'osuClearCooldown'
+    | 'summarizeLarge',
+  path: string,
+  args: string,
+  description: string,
+  group: string,
+  options: Options = {}
+) {
+  const role = options.role ?? 'guest';
+  const permission: CommandPermission = role === 'guest' ? 'all' : role === 'admin' ? 'group_admin' : 'owner';
+  const visibility: CommandVisibility = role === 'owner' ? 'owner' : 'public';
+  const discoverability: CommandDiscoverability = role === 'guest' ? 'listed' : 'direct_only';
+  const handlerKey: OwnerHandlerKey = options.handler ?? (id as OwnerHandlerKey);
+  return {
+    id,
+    path,
+    commandPath: '/' + path.split(' ')[0],
+    group,
+    syntax: '/w ' + path + (args ? ' ' + args : ''),
+    description,
+    permissionKey: options.key || id,
+    permission,
+    visibility,
+    discoverability,
+    role,
+    scope: options.scope ?? ('any' as Scope),
+    aliases: options.aliases || [],
+    level: options.level || 0,
+    needsLlm: !!options.needsLlm,
+    example: options.example,
+    status: 'active' as const,
+    execution: { kind: 'local' as const, handlerKey },
+    implementationRefs: [{ path: 'server/bot/ownerCommands.ts', symbol: 'runOwnerCommand' }],
+    tags: [group, ...(options.aliases || [])],
+  };
+}
+const personalRoom = { scope: 'group' } as const;
+const admin = { scope: 'group', role: 'admin' } as const;
+const owner = { role: 'owner' } as const;
+const privateOwner = { role: 'owner', scope: 'private' } as const;
 
-export function isMemberPolicyCommand(command: string): boolean {
-  return MEMBER_POLICY_PATHS.has(command);
+export const OWNER_COMMANDS = [
+  cmd('info', 'info', '[玩家名或 p:[完整玩家名或ID]]', '玩家能力画像 · BP50 与 PP+', osu, {
+    example: '/w info peppy',
+  }),
+  cmd('osuBind', 'bind', '<玩家名>', '绑定自己的 osu! 账号', osu, {
+    handler: 'osu.bind',
+    aliases: ['osu bind'],
+    example: '/w bind peppy',
+  }),
+  cmd('osuClearBind', 'unbind', '[confirm]', '确认后解除自己的绑定', osu, {
+    handler: 'osu.clear.bind',
+    aliases: ['osu clear bind'],
+  }),
+  cmd('skillCompare', 'compare', '<玩家A> <玩家B>', '对比两位玩家的 Skill 和 PP+', osu, {
+    handler: 'skill',
+    key: 'skill',
+    aliases: ['skill compare'],
+    example: '/w compare p:[Tong Tong] mrekk',
+  }),
+  cmd(
+    'skill',
+    'skill',
+    'recent [玩家名或 p:[完整玩家名或ID]] | [玩家] <BP名次> | <BID> [+Mods]',
+    '近期表现或单图分析',
+    osu,
+    { example: '/w skill recent · /w skill 3 · /w skill 4288226 +HD' }
+  ),
+  cmd('osuUpdate', 'update', '[玩家名或 p:[完整玩家名或ID]]', '刷新玩家资料、BP50 和 PP+', osu, {
+    handler: 'playerUpdate',
+  }),
+  cmd('skillFeedback', 'cd', '<BID> [+Mods] <反馈>', '提交谱面分析反馈', osu, {
+    aliases: ['feedback'],
+    example: '/w feedback 4288226 +HD 低 AR 段的阅读难度偏低',
+  }),
+  cmd('osuHelp', 'osu help', '', '查看 osu! 指令', osu, { aliases: ['osu'], handler: 'osu.help' }),
+  cmd('lv', 'lv', '[@成员]', '聊天等级和实际解锁的功能', personal),
+  cmd('top', 'top', '', '本群聊天经验排行', personal, personalRoom),
+  cmd('me', 'me', '', 'Pippi 对你的印象 · 本群可见', personal, { ...personalRoom, level: 1, needsLlm: true }),
+  cmd('nick', 'nick', '[称呼 | clear]', '查看、修改或清除本群称呼', personal, { ...personalRoom, level: 2 }),
+  cmd('style', 'style', '[内容 | clear]', '本群交流偏好', personal, { ...personalRoom, level: 3 }),
+  cmd('my', 'my', '', '自己的权限、绑定和解锁进度', personal),
+  cmd('status', 'status', '', '本群公开功能和回复限制', room, { ...personalRoom, key: 'roomStatus' }),
+  cmd('why', 'why', '', '引用消息查看回复原因', room, { example: '不引用时默认查看你在这里的上一条消息' }),
+  cmd('summarize', 'summarize', '[5-99 | 时间段] [话题]', '总结本群消息，可引用起点', room, {
+    ...personalRoom,
+    needsLlm: true,
+    example: '/w summarize 30 · /w summarize 15m 推图 · /w summarize topic 比赛',
+  }),
+  cmd('summarizeLarge', 'summarize', '100-500 [话题]', '长群聊总结', room, {
+    ...admin,
+    handler: 'summarize',
+    needsLlm: true,
+  }),
+  cmd('help', 'help', '[分类或指令]', '分类帮助和单项用法', system, { example: '/w help osu · /w help skill' }),
+  cmd('ping', 'ping', '', '检查是否在线', system),
+  cmd('mode', 'mode', 'silent|mention|light|natural|osu', '设置本群回复模式', room, admin),
+  cmd('rate', 'rate', '<1-200>', '本群每小时回复上限', room, admin),
+  cmd('cooldown', 'cooldown', '<0-600>', '本群发言冷却秒数', room, admin),
+  cmd('profile', 'profile', '@成员', '更新本群画像 · 详情仅本机', room, { ...admin, needsLlm: true }),
+  cmd('groupProfileShow', 'group profile show', '', '查看本群画像更新状态', room, admin),
+  cmd('groupProfileEdit', 'group profile', 'on|off|update', '本群画像更新开关或立即更新', room, admin),
+  cmd('draw', 'draw', 'on|off', '允许或停用本群生图', control, { ...owner, scope: 'group' }),
+  cmd('image', 'image', 'on|off', '开启或停用本群随机图', control, { ...owner, scope: 'group' }),
+  cmd('groupAdd', 'group add', '[群名]', '在当前群启用 Pippi', control, { ...owner, scope: 'group' }),
+  cmd('memberPolicy', 'op', '@成员', '管理员、黑名单和回应策略', control, {
+    ...owner,
+    scope: 'group',
+    aliases: [...Object.keys(memberPolicies).slice(1), ...Object.keys(memberAliases)],
+  }),
+  cmd('exp', 'exp', '@成员 [add|set 数值 | reset]', '管理成员聊天经验', control, owner),
+  cmd('affinity', '好感度', '[@成员或QQ]', '查看好感度，详细关系仅私聊可见', control, {
+    ...owner,
+    aliases: ['affinity'],
+  }),
+  cmd('affinityRank', '好感榜', '', '群内仅本群 · 私聊看全局', control, {
+    ...owner,
+    aliases: ['好感排名', 'affinity-top'],
+  }),
+  cmd('ownerDirective', '指令', 'set 名称 内容 | revoke 名称 | list', '管理当前会话长期指令', control, {
+    ...owner,
+    aliases: ['directive'],
+  }),
+  cmd('pause', 'pause', '', '暂停全局自动回复', control, owner),
+  cmd('resume', 'resume', '', '恢复全局自动回复', control, { ...owner, key: 'pause' }),
+  cmd('llm', 'llm', 'on|off', '单独开关全局 LLM', control, privateOwner),
+  cmd('modelShow', 'model', '[show|list]', '当前模型与上游列表', control, privateOwner),
+  cmd('modelSet', 'model', '<模型名>', '切换全局模型', control, privateOwner),
+  cmd('tasks', 'tasks', '', '查看正在处理的任务', control, privateOwner),
+  cmd('stop', 'stop', '<任务ID>', '中止指定回复', control, privateOwner),
+  cmd('health', 'health', '', 'QQ、模型和 osu! 服务状态', control, privateOwner),
+  cmd('refresh', 'refresh', '', '启动全局画像重算', control, privateOwner),
+  cmd('recalc', 'recalc', '', '全局画像重算进度', control, privateOwner),
+  cmd('osuClearCache', 'osu clear cache', '', '清除共享分析缓存', control, {
+    ...privateOwner,
+    handler: 'osu.clear.cache',
+  }),
+  cmd('osuClearCooldown', 'osu clear cooldown', '<玩家>', '清除推图冷却', control, {
+    ...privateOwner,
+    handler: 'osu.clear.cooldown',
+  }),
+  cmd('osuClearRecommend', 'osu clear recommend', '<玩家>', '清除推图历史', control, {
+    ...privateOwner,
+    handler: 'osu.clear.recommend',
+  }),
+];
+export type OwnerCommandMeta = (typeof OWNER_COMMANDS)[number];
+export const OWNER_COMMANDS_BY_ID: Record<string, OwnerCommandMeta> = Object.fromEntries(
+  OWNER_COMMANDS.map((m) => [m.id, m])
+);
+export const OWNER_PERMISSION_POLICY = Object.fromEntries(
+  OWNER_COMMANDS.map((m) => [
+    m.permissionKey,
+    {
+      defaultPermissionRole: m.role,
+      permission: m.permission,
+      visibility: m.visibility,
+      discoverability: m.discoverability,
+    },
+  ])
+);
+export const OWNER_DEFAULT_COMMAND_PERMISSIONS: Record<string, string> = Object.fromEntries(
+  OWNER_COMMANDS.map((m) => [m.permissionKey, m.role])
+);
+export const isOwnerOnly = (key: string) => OWNER_DEFAULT_COMMAND_PERMISSIONS[key] === 'owner';
+
+export function normalizeCommandPermissions(saved: Record<string, string> = {}, roles: { id: string }[]) {
+  const valid = new Set(roles.map((r) => r.id));
+  return Object.fromEntries(
+    Object.entries(OWNER_DEFAULT_COMMAND_PERMISSIONS).map(([k, role]) => {
+      const value = saved[k] ?? role;
+      return [k, role === 'owner' || !valid.has(value) ? 'owner' : value];
+    })
+  );
 }
 
-/**
- * Pure resolver for `/w ...` texts (owner commands). Used by kb-verify;
- * never calls handlers. Supports the Chinese command names and relationship
- * aliases handled by owner/router.ts, while rejecting unknown commands.
- */
+const paths = new Map<string, OwnerCommandMeta>();
+for (const entry of OWNER_COMMANDS) {
+  for (const path of [entry.path, ...entry.aliases]) if (!paths.has(path)) paths.set(path, entry);
+}
+export function matchOwnerCommand(parts: string[]): OwnerCommandMeta | undefined {
+  const [head, sub = '', action = ''] = parts.slice(1, 4).map((v) => v.toLowerCase());
+  if (head === 'model')
+    return OWNER_COMMANDS_BY_ID[!sub || sub === 'show' || sub === 'list' ? 'modelShow' : 'modelSet'];
+  if (head === 'summarize')
+    return OWNER_COMMANDS_BY_ID[
+      /^\d+$/.test(sub) && Number(sub) >= 100 && Number(sub) <= 500 ? 'summarizeLarge' : 'summarize'
+    ];
+  if (head === 'group' && sub === 'profile' && !['show', 'update', 'on', 'off'].includes(action)) return;
+  if (head === 'osu' && sub) return paths.get(sub === 'clear' ? 'osu clear ' + action : 'osu ' + sub);
+  return paths.get([head, sub, action].join(' ')) || paths.get([head, sub].join(' ')) || paths.get(head);
+}
+
 export function parseOwnerCommandText(text: string): { id: string; args: string } | null {
-  const raw = String(text || '').trim();
-  const match = /^\/w(?:uxin)?\s+([^\s]+)(?:\s+(.*))?$/.exec(raw);
-  if (!match) return null;
-  const command = match[1].toLowerCase();
-  const commandPath = OWNER_COMMAND_ALIASES[`/${command}`] || `/${command}`;
-  const args = String(match[2] || '').trim();
-  if (MEMBER_POLICY_PATHS.has(commandPath)) return { id: 'memberPolicy', args };
-  const matches = OWNER_COMMANDS.filter((entry) => entry.commandPath === commandPath);
-  if (matches.length === 0) return null;
-  if (matches.length === 1) return { id: matches[0].id, args };
-  // Shared command paths (group/prompt/model): resolve by explicit
-  // sub-command tokens so fixtures hit the intended descriptor id.
-  const tokens = raw.trim().split(/\s+/).map((part) => part.toLowerCase()).filter(Boolean);
-  const sub1 = tokens[2] || '';
-  const sub2 = tokens[3] || '';
-  if (command === 'prompt') {
-    if (sub1 === 'show') {
-      const entry = matches.find((item) => item.id === 'promptShow');
-      return entry ? { id: entry.id, args } : { id: matches[0].id, args };
-    }
-    if (sub1 === 'savebase') {
-      const entry = matches.find((item) => item.id === 'promptSavebase');
-      return entry ? { id: entry.id, args } : { id: matches[0].id, args };
-    }
-    const entry = matches.find((item) => item.id === 'promptEdit');
-    return entry ? { id: entry.id, args } : { id: matches[0].id, args };
-  }
-  if (command === 'group') {
-    if (sub1 === 'add') {
-      const entry = matches.find((item) => item.id === 'groupAdd');
-      return entry ? { id: entry.id, args } : { id: matches[0].id, args };
-    }
-    if (sub1 === 'profile') {
-      if (sub2 === 'show') {
-        const entry = matches.find((item) => item.id === 'groupProfileShow');
-        return entry ? { id: entry.id, args } : { id: matches[0].id, args };
-      }
-      if (['update', 'clear', 'on', 'off'].includes(sub2)) {
-        const entry = matches.find((item) => item.id === 'groupProfileEdit');
-        return entry ? { id: entry.id, args } : { id: matches[0].id, args };
-      }
-      return null;
-    }
-    // `/w group` and unknown group branches are usage replies, not a
-    // concrete descriptor in the runtime router.
-    return null;
-  }
-  if (command === 'model') {
-    const modelShow = matches.find((entry) => entry.id === 'modelShow');
-    const modelSet = matches.find((entry) => entry.id === 'modelSet');
-    // Bare `/w model` and `show/list` resolve to modelShow in owner/router.ts.
-    if (!sub1 || sub1 === 'list' || sub1 === 'show') return modelShow ? { id: modelShow.id, args } : { id: matches[0].id, args };
-    if (modelSet) return { id: modelSet.id, args };
-  }
-  return { id: matches[0].id, args };
+  const parts = text.trim().split(/\s+/);
+  if (!['/w', '/wuxin'].includes(parts[0]?.toLowerCase())) return null;
+  const match = matchOwnerCommand(parts);
+  return match ? { id: match.id, args: parts.slice(2).join(' ') } : null;
+}
+
+export function allowedInOsuMode(entry: OwnerCommandMeta) {
+  return entry.group === osu || ['mode', 'help', 'groupAdd', 'draw', 'image'].includes(entry.id);
 }

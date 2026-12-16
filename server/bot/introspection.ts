@@ -1,3 +1,5 @@
+import {commandAudience, commandAccess} from './owner/access.js';
+import {OWNER_COMMANDS_BY_ID} from './commands/owner.meta.js';
 import crypto from 'node:crypto';
 import { readDb } from '../store.js';
 import { redactTraceValue } from '../requestTrace.js';
@@ -34,9 +36,17 @@ export function runtimeCapabilities(db: any, event: any): CapabilityView[] {
   if (!who.allowed) return [];
   const paused = db.settings?.globalPaused || who.group?.mode === 'silent';
   const binding = db.osuBindings?.[String(event.userId)];
-  const commands: CapabilityView[] = getAllCommandHelpEntries().filter(entry => entry.status === 'active'
+  const audience = commandAudience(db,event);
+  const commands: CapabilityView[] = getAllCommandHelpEntries().filter(entry => entry.status === 'active' && entry.namespace!=='wuxin_osu'
     && canViewCommand(entry.visibility, who.permissions)
-    && canListCommand(entry.visibility, entry.discoverability, entry.permission, who.permissions)).map(entry => {
+    && (entry.namespace==='wuxin' || canListCommand(entry.visibility, entry.discoverability, entry.permission, who.permissions))).map(entry => {
+    if(entry.namespace==='wuxin'){
+      const meta=OWNER_COMMANDS_BY_ID[entry.id];
+      const access=commandAccess(db,event,meta,audience);
+      return {id:'command.wuxin.pippi.'+entry.id,description:safeText(entry.description),kind:'command',
+        entry:safeText(entry.canonicalSyntax+(entry.aliases.length?'（兼容 '+entry.aliases.join('、')+'）':'')),
+        state:access.state,permission:access.ok?'当前可用':access.reason};
+    }
     const permitted = entry.permissionKey ? hasCommandPermission(db, who.user, {isOwner: who.owner,isAdmin: who.permissions.isAdmin}, entry.permissionKey)
       : entry.permission === 'all' || entry.permission === 'group_admin' && who.permissions.isAdmin || entry.permission === 'owner' && who.owner;
     const disabled = entry.source && db.groupBotConfig?.[String(event.groupId)]?.[entry.source] === false;

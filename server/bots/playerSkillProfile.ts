@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import { traceEvent } from '../requestTrace.js';
 import { getUserBestScores, getUserById } from '../osu/api.js';
 import { normalizedScoreMods } from '../osu/scoreMetrics.js';
@@ -824,53 +825,62 @@ export async function buildPreparedPlayerSkillProfile(
   return payload;
 }
 
-const playerProfileInflight = new Map<string, Promise<Record<string, unknown>>>();
+export type ProfileStage = '读取资料' | '等待刷新' | '排队' | '分析 BP50' | '等待 PP+' | '绘制画像';
+export type ProfileListener = (stage:ProfileStage,ahead?:number)=>void;
+interface ProfileJob {
+  promise: Promise<Record<string,unknown>>;
+  listeners:Set<ProfileListener>;
+  stage:ProfileStage;
+  ahead?:number;
+}
+const playerProfileInflight = new Map<string,ProfileJob>();
 
-export async function buildPlayerSkillProfilePayload(osuId: number, limit = PLAYER_PROFILE_LIMIT): Promise<Record<string, unknown>> {
-  // Wait before reserving a queue ticket, otherwise a waiting query could
-  // block the very refresh it is waiting for.
-  const refreshing = playerRefreshInflight.get(osuId);
-  if (refreshing) await refreshing;
-  const ticket = reservePlayerAnalysis(osuId);
-  traceEvent('TOOL', 'Skill：玩家进入计算队列', {
-    status: 'waiting', osuId, queuePosition: ticket.position,
-  });
-  // Start the slow external calculation before BP preparation so the two
-  // independent paths overlap instead of adding their durations together.
-  const pplusPromise = getCachedPlayerPPlus(osuId);
-  try {
-    const prepared = await preparePlayerSkillProfile(osuId, limit);
-    if (prepared.cachedPayload) {
-      ticket.cancel();
-      return attachCurrentPlayerPPlus(prepared.cachedPayload, prepared.cacheKey, pplusPromise);
+// Share lookup, preflight and downloads as well as the computation. Only
+// ready, uncached profiles enter the serial Python worker queue.
+export async function buildPlayerSkillProfilePayload(osuId:number,limit=PLAYER_PROFILE_LIMIT,notify?:ProfileListener): Promise<Record<string,unknown>> {
+  const refreshing=playerRefreshInflight.get(osuId);
+  if(refreshing){ notify?.('等待刷新');await refreshing; }
+  const key=[osuId,limit,playerProfileRevisions.get(osuId)||0].join(':');
+  const existing=playerProfileInflight.get(key);
+  if(existing){
+    if(notify){
+      existing.listeners.add(notify);
+      notify(existing.stage,existing.ahead);
     }
-    const inflightKey = `${prepared.cacheKey}:${prepared.revision}`;
-    const existing = playerProfileInflight.get(inflightKey);
-    if (existing) {
-      ticket.cancel();
-      const payload = await existing;
-      return attachCurrentPlayerPPlus(payload, prepared.cacheKey, pplusPromise);
-    }
-    const pending = ticket.run(async () => {
-      traceEvent('TOOL', 'Skill：开始计算当前玩家', {
-        status: 'running', osuId, queuePosition: ticket.position,
-        ready: prepared.readyScores.length, pendingDownload: prepared.missingScores.length,
-      });
-      return buildPreparedPlayerSkillProfile(prepared);
-    });
-    playerProfileInflight.set(inflightKey, pending);
-    try {
-      const payload = await pending;
-      return attachCurrentPlayerPPlus(payload, prepared.cacheKey, pplusPromise);
-    } finally {
-      if (playerProfileInflight.get(inflightKey) === pending) {
-        playerProfileInflight.delete(inflightKey);
-      }
-    }
-  } catch (error) {
-    ticket.cancel();
-    throw error;
+    return existing.promise;
   }
+  const job:ProfileJob={listeners:new Set(notify?[notify]:[]),stage:'读取资料',promise:null};
+  function report(stage:ProfileStage,ahead?:number){
+    job.stage=stage;
+    job.ahead=ahead;
+    for(const fn of job.listeners)fn(stage,ahead);
+  }
+  job.promise=Promise.resolve().then(async()=>{
+    report('读取资料');
+    const start=Date.now();
+    let ppDone=false;
+    const pp=getCachedPlayerPPlus(osuId).finally(()=>{ppDone=true;traceEvent('TOOL','PP+ 等待结束',{durationMs:Date.now()-start});});
+    const prepared=await preparePlayerSkillProfile(osuId,limit);
+    traceEvent('TOOL','玩家资料准备完成',{durationMs:Date.now()-start,cached:!!prepared.cachedPayload});
+    let payload=prepared.cachedPayload;
+    if(!payload){
+      const queued=Date.now();
+      const ticket=reservePlayerAnalysis(osuId);
+      if(ticket.position>1)report('排队',ticket.position-1);
+      payload=await ticket.run(async()=>{
+        report('分析 BP50');
+        const begin=Date.now();
+        traceEvent('TOOL','Skill：开始计算当前玩家',{status:'running',queuePosition:ticket.position,durationMs:begin-queued});
+        const data=await buildPreparedPlayerSkillProfile(prepared);
+        traceEvent('TOOL','Skill：BP50 分析完成',{durationMs:Date.now()-begin});
+        return data;
+      });
+    }
+    if(!ppDone)report('等待 PP+');
+    return attachCurrentPlayerPPlus(payload,prepared.cacheKey,pp);
+  }).finally(()=>{playerProfileInflight.delete(key);});
+  playerProfileInflight.set(key,job);
+  return job.promise;
 }
 
 export interface PlayerProfileRefreshResult {
@@ -930,18 +940,33 @@ export async function refreshPlayerSkillProfile(osuId: number): Promise<PlayerPr
   finally { if (playerRefreshInflight.get(osuId) === pending) playerRefreshInflight.delete(osuId); }
 }
 
-export async function renderPlayerSkillProfile(osuId: number, limit = PLAYER_PROFILE_LIMIT): Promise<{
+// Reuse only byte-identical rendering inputs, including PP+, samples and the
+// generated timestamp. A refresh cannot serve a card from an earlier payload.
+const imageCache = new Map<string,Promise<Buffer>>();
+async function renderCached(payload:Record<string,unknown>,draw:()=>Promise<Buffer>){
+  const key=createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+  const found=imageCache.get(key);
+  if(found)return found;
+  const pending=draw();
+  imageCache.set(key,pending);
+  if(imageCache.size>16)imageCache.delete(imageCache.keys().next().value);
+  try{return await pending;}catch(error){if(imageCache.get(key)===pending)imageCache.delete(key);throw error;}
+}
+export async function renderPlayerSkillProfile(osuId: number, limit = PLAYER_PROFILE_LIMIT,notify?:ProfileListener): Promise<{
   buffer: Buffer;
   cqCode: string;
   payload: Record<string, unknown>;
 } | null> {
-  const payload = await buildPlayerSkillProfilePayload(osuId, limit);
+  const payload = await buildPlayerSkillProfilePayload(osuId, limit, notify);
+  notify?.('绘制画像');
   const sample = payload.sample as { valid: number; requested: number; failures: unknown[] };
   traceEvent('TOOL', 'Skill：生成画像图片', {
     status: 'running', valid: sample.valid, requested: sample.requested,
     failures: sample.failures,
   });
-  const buffer = await renderPlayerSkillProfileCard(payload);
+  const drawAt=Date.now();
+  const buffer = await renderCached(payload,()=>renderPlayerSkillProfileCard(payload));
+  traceEvent('TOOL','Skill：画像图片就绪',{durationMs:Date.now()-drawAt});
   return {
     buffer,
     cqCode: saveAndGetCqCode(buffer, 'skill'),
@@ -959,7 +984,7 @@ export async function renderPlayerSkillComparison(leftOsuId: number, rightOsuId:
     buildPlayerSkillProfilePayload(rightOsuId, limit),
   ]);
   const payload = { left, right, limit };
-  const buffer = await renderPlayerSkillComparisonCard(payload);
+  const buffer = await renderCached(payload,()=>renderPlayerSkillComparisonCard(payload));
   return {
     buffer,
     cqCode: saveAndGetCqCode(buffer, 'skill'),

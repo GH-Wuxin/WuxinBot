@@ -41,6 +41,7 @@ export function PersonaPage({ db, saveSettings, onNavigate }) {
     personaModulePrompts: cloneMap(settings.personaModulePrompts),
   }));
   const [dirty, setDirty] = useState(false);
+  const [baselineSaved, setBaselineSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [catalog, setCatalog] = useState({ modules: [], sections: [] });
@@ -86,8 +87,22 @@ export function PersonaPage({ db, saveSettings, onNavigate }) {
   useEffect(() => { void refreshStudio(); }, [refreshStudio]);
 
   const updateDraft = (patch) => {
+    setBaselineSaved(false);
     setDirty(true);
     setDraft((current) => ({ ...current, ...patch }));
+  };
+
+  const saveBaseline = async () => {
+    setSaving(true);
+    setError('');
+    try {
+      await saveSettings({ baselinePersonalityPrompt: settings.personalityPrompt ?? '' });
+      setBaselineSaved(true);
+    } catch (cause) {
+      setError(cause.message);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const save = async () => {
@@ -238,6 +253,12 @@ export function PersonaPage({ db, saveSettings, onNavigate }) {
           <div className="note">这里可以补充 pippi 的表达习惯。身份和权限仍按原设置执行。</div>
           <div className="field"><label>机器人名称</label><input value={draft.botNames} onChange={(event) => updateDraft({ botNames: event.target.value })} placeholder="多个名称用英文逗号分隔" /></div>
           <div className="field"><label>跨场景人格补充</label><textarea rows="10" spellCheck={false} value={draft.personalityPrompt} onChange={(event) => updateDraft({ personalityPrompt: event.target.value })} /></div>
+          <div className="card-head">
+            <button type="button" className="btn btn-sm" disabled={dirty || saving} onClick={saveBaseline}>将已保存的补充设为基线</button>
+            <button type="button" className="btn btn-sm" disabled={saving || dirty || typeof settings.baselinePersonalityPrompt !== 'string'}
+              onClick={() => updateDraft({ personalityPrompt: settings.baselinePersonalityPrompt })}>从基线载入草稿</button>
+          </div>
+          <div className="note">{baselineSaved ? '基线已保存。' : '载入基线后检查草稿，保存后才会生效。'}</div>
           <div className="note">普通对话和节能对话都会保留这段原文。能否看图、调用工具取决于当前模型和开关。画像和审核使用各自的模块补充。</div>
         </div>}
 

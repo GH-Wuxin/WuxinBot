@@ -3,9 +3,7 @@
 import { readDb, updateDb } from '../store.js';
 import { withSticker } from '../bot/stickers/index.js';
 import { syncLazybotBinding, removeLazybotBinding } from '../bots/bindingSync.js';
-import { OSU_SUBCOMMANDS, OSU_CLEAR_ACTIONS_META, type OsuClearActionId, type OsuCommandId } from '../bot/commands/osu.meta.js';
-import { OWNER_COMMANDS } from '../bot/commands/owner.meta.js';
-import { canViewCommand, canListCommand, type CommandPermissions } from '../bot/commands/index.js';
+import type { OsuClearActionId, OsuCommandId } from '../bot/commands/osu.meta.js';
 
 /**
  * Normalize every osuBindings format that has existed in Wuxin's database.
@@ -42,14 +40,14 @@ interface OsuCommandContext {
   subFree: string;
 }
 
-type OsuHandler = (ctx: OsuCommandContext) => Promise<{ replied?: boolean; reason?: string; text?: string; error?: string }>;
+type OsuHandler = (ctx: OsuCommandContext) => Promise<{ status?:string; replied?: boolean; reason?: string; text?: string; error?: string }>;
 
 async function handleOsuBind(ctx: OsuCommandContext) {
   const { event, sendMessage, subFree } = ctx;
   const username = String(subFree || '').trim();
   if (!username) {
     if (sendMessage) await sendMessage(event, '用法：/w osu bind <osu用户名>');
-    return { replied: true, reason: 'osu bind 缺用户名' };
+    return { replied: true, status:'invalid',reason: 'osu bind 缺用户名' };
   }
   let userId: number;
   try {
@@ -57,10 +55,10 @@ async function handleOsuBind(ctx: OsuCommandContext) {
     const user = await getUser(username);
     userId = user.id;
   } catch (error) {
-    const msg = `osu! 用户 "${username}" 查不到。`;
+    const msg = '暂时查不到这位玩家，请检查用户名或稍后再试。';
     // 查无此人 —— 属于「查无数据」，附 no_data（不是服务故障）。
     if (sendMessage) await sendMessage(event, withSticker(msg, 'no_data'));
-    return { replied: true, reason: msg };
+    return { replied: true, status:'error', reason: msg };
   }
   updateDb((draft) => {
     draft.osuBindings = draft.osuBindings || {};
@@ -86,7 +84,7 @@ async function handleClearBind(ctx: OsuCommandContext) {
   if (!confirmed) {
     const current = readDb().osuBindings?.[String(event.userId)];
     const reply = current
-      ? `解绑会删除你与 osu! 玩家「${current.username}」的绑定（并同步到 LazyBot），操作不可撤销。\n确认请发送：/w osu clear bind confirm`
+      ? `解绑会删除你与 osu! 玩家「${(current.username || current.osuUsername || resolveOsuBindingValue(current))}」的绑定（并同步到 LazyBot），操作不可撤销。\n确认请发送：/w unbind confirm`
       : '你当前没有 osu! 绑定。';
     if (sendMessage) await sendMessage(event, reply);
     return { replied: true, reason: reply };
@@ -200,53 +198,14 @@ async function handleOsuClear(ctx: OsuCommandContext) {
     : null;
   if (!key) {
     if (sendMessage) await sendMessage(event, '用法：/w osu clear bind（删除绑定）/ /w osu clear cooldown <玩家>（取消指定玩家冷却，仅 owner）/ /w osu clear recommend <玩家>（清除指定玩家推图历史，仅 owner）/ /w osu clear cache（清除全部缓存，仅 owner）');
-    return { replied: true, reason: 'osu clear 缺参数' };
+    return { replied: true, status:'invalid',reason: 'osu clear 缺参数' };
   }
   return CLEAR_ACTIONS[key](ctx);
 }
 
-function renderOsuHelp(permissions: any): string {
-  const perms: CommandPermissions = {
-    isOwner: Boolean(permissions?.isOwner),
-    isAdmin: Boolean(permissions?.isAdmin),
-  };
-  const lines = ['osu! 命令：'];
-  for (const sub of Object.values(OSU_SUBCOMMANDS)) {
-    if (!canViewCommand(sub.visibility, perms)) continue;
-    if (sub.id === 'clear') {
-      for (const action of Object.values(OSU_CLEAR_ACTIONS_META)) {
-        if (!canViewCommand(action.visibility, perms)) continue;
-        if (!canListCommand(action.visibility, action.discoverability, action.permission, perms)) continue;
-        lines.push(`${action.syntax} — ${action.description}`);
-      }
-      continue;
-    }
-    lines.push(`${sub.syntax} — ${sub.description}`);
-  }
-  const skill = OWNER_COMMANDS.find((entry) => entry.id === 'skill');
-  const info = OWNER_COMMANDS.find((entry) => entry.id === 'info');
-  const update = OWNER_COMMANDS.find((entry) => entry.id === 'osuUpdate');
-  const feedback = OWNER_COMMANDS.find((entry) => entry.id === 'skillFeedback');
-  if (info && canListCommand(info.visibility, info.discoverability, info.permission, perms)) {
-    lines.push(`${info.syntax} — ${info.description}`);
-  }
-  if (update && canListCommand(update.visibility, update.discoverability, update.permission, perms)) {
-    lines.push(`${update.syntax} — ${update.description}`);
-  }
-  if (skill && canListCommand(skill.visibility, skill.discoverability, skill.permission, perms)) {
-    lines.push('/w skill compare <玩家A> <玩家B> — 空格分隔；玩家名含空格时用 p:[玩家ID]');
-    lines.push('/w skill <BP名次或BID> [+Mods] — 分析自己或指定玩家的单张 BP/BID');
-  }
-  if (feedback && canListCommand(feedback.visibility, feedback.discoverability, feedback.permission, perms)) {
-    lines.push(`${feedback.syntax} — ${feedback.description}`);
-  }
-  return lines.join('\n');
-}
-
-async function handleOsuHelp(ctx: OsuCommandContext) {
-  const { event, sendMessage, permissions } = ctx;
-  if (sendMessage) await sendMessage(event, renderOsuHelp(permissions));
-  return { replied: true, reason: 'osu help' };
+async function handleOsuHelp(ctx:OsuCommandContext) {
+  const {handleOwnerCommand}=await import('../bot/ownerCommands.js');
+  return handleOwnerCommand({...ctx.event,text:'/w osu help'},ctx.sendMessage,ctx.permissions);
 }
 
 const OSU_HANDLERS = {
@@ -268,7 +227,7 @@ export async function handleOsuCommand(
   const handler = OSU_HANDLERS[sub as OsuCommandId];
   if (!handler) {
     if (sendMessage) await sendMessage(event, `未知 osu 子命令：${subCommand}`);
-    return { replied: true, reason: `未知 osu 子命令: ${subCommand}` };
+    return { replied: true, status:'invalid',reason: '未知 osu 子命令' };
   }
   return handler({ event, sendMessage, permissions, subCommand: sub, args, subFree });
 }

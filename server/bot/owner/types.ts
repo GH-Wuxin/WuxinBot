@@ -22,62 +22,14 @@ export interface OwnerHandlerContext {
 export interface OwnerCommandResult {
   replied: boolean;
   reason: string;
+  status?: 'ok' | 'denied' | 'invalid' | 'error' | 'ignored' | 'timeout';
   [key: string]: any;
 }
 
 export type OwnerHandler = (context: OwnerHandlerContext) => Promise<OwnerCommandResult>;
 
-/**
- * One registry key per current descriptor execution.handlerKey, plus the two
- * hidden relation descriptors added by R2. Kept explicit so a missing registry
- * entry is a compile error rather than a runtime fallback.
- */
-export type OwnerHandlerKey =
-  | 'affinity'
-  | 'affinityRank'
-  | 'ownerDirective'
-  | 'lv'
-  | 'exp'
-  | 'top'
-  | 'nick'
-  | 'style'
-  | 'me'
-  | 'memberPolicy'
-  | 'note'
-  | 'profile'
-  | 'promptShow'
-  | 'promptEdit'
-  | 'promptSavebase'
-  | 'groupAdd'
-  | 'groupProfileShow'
-  | 'groupProfileEdit'
-  | 'rate'
-  | 'cooldown'
-  | 'mode'
-  | 'status'
-  | 'modelShow'
-  | 'modelSet'
-  | 'thinking'
-  | 'sysfacts'
-  | 'summarize'
-  | 'preset'
-  | 'pause'
-  | 'resume'
-  | 'why'
-  | 'help'
-  | 'ping'
-  | 'my'
-  | 'recalc'
-  | 'refresh'
-  | 'info'
-  | 'playerUpdate'
-  | 'skill'
-  | 'skillFeedback'
-  | 'osu.help'
-  | 'osu.bind'
-  | 'osu.clear.bind'
-  | 'osu.clear.cooldown'
-  | 'osu.clear.recommend'
-  | 'osu.clear.cache'
-  | 'relationShow'
-  | 'relationEdit';
+export type { OwnerHandlerKey } from '../commands/types.js';
+
+// Expected input problems may be shown to the caller. Internal exception
+// messages stay out of the QQ conversation.
+export class CommandInputError extends Error {}

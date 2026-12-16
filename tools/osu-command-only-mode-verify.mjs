@@ -106,7 +106,7 @@ try {
 
   sent.length = 0;
   const help = await processIncoming(event('/w osu help', 'osu-only-help'), send);
-  check(help.replied === true && sent.length === 1 && /osu/i.test(sent[0]), 'wuxin-osu-command-allowed');
+  check(help.replied === true && sent.length === 1 && sent[0].startsWith('[CQ:image,file=base64://iVBOR'), 'wuxin-osu-command-allowed');
   check(readDb().messages.length === 0, 'osu-command-not-added-to-chat-context');
 
   sent.length = 0;

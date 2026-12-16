@@ -1,3 +1,4 @@
+import {isOwnerOnly} from './commands/owner.meta.js';
 // Command system: role helpers, permission checks, command logging.
 // Extracted from bot.ts.
 // Phase B (command registry) will move the actual handlers here.
@@ -25,13 +26,17 @@ export function userCommandRoleId(db, userPolicy, permissions) {
 }
 
 export function hasCommandPermission(db, userPolicy, permissions, permissionKey) {
-  if (permissions.isOwner || userPolicy.policy === 'owner') return true;
+  if (permissions.isOwner) return true;
+  if (isOwnerOnly(permissionKey)) return false;
   const requiredRoleId = db.settings.commandPermissions?.[permissionKey] || defaultCommandPermissions[permissionKey] || 'owner';
+  if (requiredRoleId === 'owner' || !commandRoles(db).some(role => role.id === requiredRoleId)) return false;
   const userRoleId = userCommandRoleId(db, userPolicy, permissions);
+  if (userRoleId === 'owner') return false;
   return commandRoleLevel(db, userRoleId) >= commandRoleLevel(db, requiredRoleId);
 }
 
 export function commandDeniedReply(db, permissionKey) {
+  if (isOwnerOnly(permissionKey)) return '只有所有者可以使用这个指令。';
   const requiredRoleId = db.settings.commandPermissions?.[permissionKey] || defaultCommandPermissions[permissionKey] || 'owner';
   return `这个指令需要 ${commandRoleName(db, requiredRoleId)} 或更高权限。`;
 }
@@ -45,8 +50,10 @@ export function parseCommandMeta(event, permissions = { isOwner: false, isAdmin:
   const subCommand = isWuxinCommand ? (parts[2] || '').toLowerCase() : '';
   const db = readDb();
   const userPolicy = getAnyUserPolicy(db, event.groupId, event.userId);
+  const sensitive = isWuxinCommand && ['/prompt','/note','/profile','/style','/nick','/指令','/directive','/summarize'].includes(command);
   return {
-    rawText: text.slice(0, 600), prefix, command, subCommand, isWuxinCommand,
+    rawText: sensitive ? prefix+' '+command.slice(1)+' [参数已隐藏]' : text.slice(0, 600),
+    prefix, command, subCommand: sensitive ? '' : subCommand, isWuxinCommand,
     userRoleId: userCommandRoleId(db, userPolicy, permissions),
     userPolicy: userPolicy.policy || 'normal'
   };
@@ -81,8 +88,13 @@ function appendCommandProgress(log: any, stage: string, detail = '') {
   }].slice(-30);
 }
 
-function activeCommandLog(logs: any[], messageId: string) {
-  return [...(logs || [])].reverse().find((log) => String(log.messageId) === String(messageId) && log.status === 'active');
+function matchesCommand(log:any,event:any){
+  return String(log.messageId)===String(event.messageId) && log.type===event.type &&
+    String(log.groupId)===String(event.groupId) && String(log.userId)===String(event.userId) &&
+    (!log.accountId || log.accountId===String(event.accountId||event.raw?.self_id||''));
+}
+function activeCommandLog(logs:any[],event:any){
+  return [...(logs||[])].reverse().find(log=>log.status==='active'&&matchesCommand(log,event));
 }
 
 /** Create or reuse the live record before a command starts. */
@@ -90,7 +102,7 @@ export function beginCommandLog(event: any, meta: any, stage = 'received', detai
   const now = nowIso(), id = crypto.randomUUID();
   updateDb((draft) => {
     if (!draft.commandLogs) draft.commandLogs = [];
-    const existing = activeCommandLog(draft.commandLogs, event.messageId);
+    const existing = activeCommandLog(draft.commandLogs, event);
     if (existing) {
       existing.stage = stage;
       existing.updatedAt = now;
@@ -98,7 +110,7 @@ export function beginCommandLog(event: any, meta: any, stage = 'received', detai
       return;
     }
     draft.commandLogs.push({
-      id, messageId: event.messageId, type: event.type,
+      id, messageId: event.messageId, accountId:String(event.accountId||event.raw?.self_id||''), type: event.type,
       groupId: event.groupId, userId: event.userId, nickname: event.nickname,
       command: meta.command, subCommand: meta.subCommand, rawText: meta.rawText,
       isWuxinCommand: meta.isWuxinCommand, userRoleId: meta.userRoleId,
@@ -114,7 +126,7 @@ export function beginCommandLog(event: any, meta: any, stage = 'received', detai
 /** Advance the live stage without completing the command. */
 export function setCommandStage(event: any, stage: string, detail = '') {
   updateDb((draft) => {
-    const active = activeCommandLog(draft.commandLogs || [], event.messageId);
+    const active = activeCommandLog(draft.commandLogs || [], event);
     if (!active) return;
     active.stage = stage;
     active.updatedAt = nowIso();
@@ -125,7 +137,7 @@ export function setCommandStage(event: any, stage: string, detail = '') {
 /** Finish the live record. Existing call sites keep using writeCommandLog. */
 export function completeCommandLog(event: any, status: 'ok' | 'completed' | 'denied' | 'error' | 'ignored' | 'invalid' | 'timeout' = 'ok', reason = '') {
   updateDb((draft) => {
-    const active = activeCommandLog(draft.commandLogs || [], event.messageId);
+    const active = activeCommandLog(draft.commandLogs || [], event);
     if (!active) return;
     const now = nowIso();
     active.status = status === 'completed' ? 'ok' : status;
@@ -145,7 +157,7 @@ export function writeCommandLog(event: any, meta: any, patch: any = {}) {  updat
       ? String(patch.status)
       : commandStatusFromOutcome(patch.outcome);
     const reason = String(patch.reason ?? patch.detail ?? '').slice(0, 1200);
-    const active = activeCommandLog(draft.commandLogs, event.messageId);
+    const active = activeCommandLog(draft.commandLogs, event);
     if (active) {
       Object.assign(active, patch, {
         status,
@@ -162,7 +174,7 @@ export function writeCommandLog(event: any, meta: any, patch: any = {}) {  updat
       return;
     }
     const duplicate = [...draft.commandLogs].reverse()
-      .find((log) => String(log.messageId) === String(event.messageId) && log.status !== 'active');
+      .find((log) => matchesCommand(log,event) && log.status !== 'active');
     if (duplicate) {
       Object.assign(duplicate, patch, {
         status,
@@ -177,7 +189,7 @@ export function writeCommandLog(event: any, meta: any, patch: any = {}) {  updat
     const startedAt = patch.startedAt || now;
     draft.commandLogs.push({
       id: crypto.randomUUID(), ...meta, ...patch,
-      messageId: event.messageId, type: event.type,
+      messageId: event.messageId, accountId:String(event.accountId||event.raw?.self_id||''), type: event.type,
       groupId: event.groupId, userId: event.userId, nickname: event.nickname,
       status, stage: patch.stage || 'completed', reason,
       startedAt, updatedAt: now, completedAt: now, createdAt: now,

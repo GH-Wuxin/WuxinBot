@@ -47,17 +47,17 @@ const owner = { isOwner: true, isAdmin: false };
 
 // 1. 默认权限表：这两条是全局开关，必须是 owner。
 check(defaultCommandPermissions.pause === 'owner', '默认权限表里 pause 是 owner', defaultCommandPermissions.pause);
-check(defaultCommandPermissions.preset === 'owner', '默认权限表里 preset 是 owner', defaultCommandPermissions.preset);
+check(!('preset' in defaultCommandPermissions), '默认权限表已移除旧场景预设');
 check(OWNER_PERMISSION_POLICY.pause.defaultPermissionRole === 'owner', 'pause 的元数据默认角色是 owner');
-check(OWNER_PERMISSION_POLICY.preset.defaultPermissionRole === 'owner', 'preset 的元数据默认角色是 owner');
+check(!('preset' in OWNER_PERMISSION_POLICY), '旧场景预设不再注册');
 
 // 2. 群管理员调用全局开关：拒绝，且状态不变。
 const pausedByAdmin = await handleOwnerCommand(event('/w pause'), undefined, admin);
-check(String(pausedByAdmin.reason || '').includes('需要'), '群管理员 /w pause 被拒绝', String(pausedByAdmin.reason || ''));
+check(pausedByAdmin.status === 'denied', '群管理员 /w pause 被拒绝', String(pausedByAdmin.reason || ''));
 check(readDb().settings.globalPaused === false, '群管理员 /w pause 没有改动 globalPaused');
 
 const presetByAdmin = await handleOwnerCommand(event('/w preset sleep'), undefined, admin);
-check(String(presetByAdmin.reason || '').includes('所有者'), '群管理员 /w preset sleep 被拒绝，且提示的是所有者', String(presetByAdmin.reason || ''));
+check(presetByAdmin.status === 'invalid' && presetByAdmin.reason.includes('已停用'), '群管理员 /w preset sleep 返回停用提示', String(presetByAdmin.reason || ''));
 check(readDb().settings.globalPaused === false, '群管理员 /w preset 没有改动 globalPaused');
 check(readDb().settings.socialV2Enabled === true, '群管理员 /w preset 没有改动 socialV2Enabled');
 

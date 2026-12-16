@@ -7,7 +7,7 @@ import { getRenderServer } from '../bots/renderServer.js';
 import { removeLazybotBinding, syncLazybotBinding } from '../bots/bindingSync.js';
 import { ok } from './helpers.js';
 
-export function mountOsuRoutes(app: Express) {function tcpProbe(port, host = '127.0.0.1', timeoutMs = 800) {
+function tcpProbe(port, host = '127.0.0.1', timeoutMs = 800) {
   return new Promise((resolve) => {
     const socket = net.connect({ port, host });
     const done = (ok) => { try { socket.destroy(); } catch { /* noop */ } resolve(ok); };
@@ -18,6 +18,12 @@ export function mountOsuRoutes(app: Express) {function tcpProbe(port, host = '12
   });
 }
 
+export async function localBotStatus() {
+  const ports = { yumu: 8388, kanon: 7700, hydrant: 8800, lazybot: 1145 };
+  return Promise.all(Object.entries(ports).map(async ([id, port]) => ({ id, port, up: await tcpProbe(port) })));
+}
+
+export function mountOsuRoutes(app: Express) {
 function osuBindingList(db = readDb()) {
   return Object.entries(db.osuBindings || {}).map(([qq, value]) => {
     const b: any = value && typeof value === 'object' ? value : { id: value };
@@ -33,12 +39,7 @@ function osuBindingList(db = readDb()) {
 app.get('/api/osu/status', async (_req, res) => {
   const db = readDb();
   const health = getHealth();
-  const botPorts = { yumu: 8388, kanon: 7700, hydrant: 8800, lazybot: 1145 };
-  const bots = [];
-  for (const [id, port] of Object.entries(botPorts)) {
-    bots.push({ id, port, up: await tcpProbe(Number(port)) });
-  }
-
+  const bots = await localBotStatus();
   const osuLogs = (db.commandLogs || []).filter((c) => String(c.command || '') === '/osu');
   const bindCount = osuLogs.filter((c) => String(c.subCommand || '') === 'bind').length;
 

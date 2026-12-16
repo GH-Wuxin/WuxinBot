@@ -183,3 +183,49 @@ export function cooldownSentence(cooldown: CooldownPolicy | undefined): string {
     : '每人';
   return `冷却：${scopeText} ${text}`;
 }
+
+export type OwnerHandlerKey =
+  | 'affinity'
+  | 'affinityRank'
+  | 'ownerDirective'
+  | 'lv'
+  | 'exp'
+  | 'top'
+  | 'nick'
+  | 'style'
+  | 'me'
+  | 'memberPolicy'
+  | 'profile'
+  | 'groupAdd'
+  | 'groupProfileShow'
+  | 'groupProfileEdit'
+  | 'rate'
+  | 'cooldown'
+  | 'mode'
+  | 'status'
+  | 'modelShow'
+  | 'modelSet'
+  | 'summarize'
+  | 'pause'
+  | 'resume'
+  | 'why'
+  | 'help'
+  | 'ping'
+  | 'my'
+  | 'recalc'
+  | 'refresh'
+  | 'info'
+  | 'playerUpdate'
+  | 'skill'
+  | 'skillFeedback'
+  | 'osu.help'
+  | 'osu.bind'
+  | 'osu.clear.bind'
+  | 'osu.clear.cooldown'
+  | 'osu.clear.recommend'
+  | 'osu.clear.cache'
+  | 'llm' | 'draw' | 'image' | 'tasks' | 'stop' | 'health';
+
+// Expected input problems may be shown to the caller. Internal exception
+// messages stay out of the QQ conversation.
+export class CommandInputError extends Error {}

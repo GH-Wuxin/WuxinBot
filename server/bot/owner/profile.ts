@@ -1,297 +1,38 @@
-// Behavior-preserving decomposition of server/bot/ownerCommands.ts.
-// Handlers for /note, /profile, and /relation; command-level permission checks
-// are enforced by the owner-command dispatch before these handlers run.
-import { readDb, updateDb, nowIso } from '../../store.js';
-import {
-  getRelationshipProfile,
-  updateRelationshipProfile,
-  clearRelationshipProfile
-} from '../relationshipProfile.js';
-import { ensureConversationMemory, maybeUpdateMemoryProfile } from '../memory.js';
-import { activeProfiles, conversationMemory, memoryEvent } from '../memoryScope.js';
+import { readDb } from '../../store.js';
+import { maybeUpdateMemoryProfile } from '../memory.js';
+import { conversationMemory, memoryEvent } from '../memoryScope.js';
 import { runBackgroundTask } from '../../backgroundTasks.js';
-import { sendForwardText } from '../reply.js';
 import type { OwnerHandlerContext, OwnerCommandResult } from './types.js';
-
-function commandProfile(db, event, userId) {
-  if (event.type !== 'private') return conversationMemory(db, event, userId);
-  if (String(event.userId) !== String(db.settings.ownerQq)) return undefined;
-  const choices = activeProfiles(db, userId);
-  return choices.length === 1 ? choices[0] : undefined;
-}
 
 // A manual QQ refresh acknowledges the command immediately. Its completion
 // contains status only and cannot hold the room's reply queue.
-async function queueManualProfile(ctx: OwnerHandlerContext, profile, guidance?: string): Promise<OwnerCommandResult> {
+async function queueManualProfile(ctx: OwnerHandlerContext, profile): Promise<OwnerCommandResult> {
   const { event, sendMessage } = ctx;
   const target = memoryEvent(profile);
   const receipt = '画像已排队，处理完会告诉你。';
   if (sendMessage) await sendMessage(event, receipt);
   void runBackgroundTask('memory.manual', async () => {
     const result = await maybeUpdateMemoryProfile(target, {
-      force:true, kind:'memory-manual', profilingRule:guidance || undefined,
+      force: true,
+      kind: 'memory-manual',
     });
     if (!sendMessage || !conversationMemory(readDb(), target)) return;
-    await sendMessage(event, result.ok ? result.reason : '画像暂时没有更新，请在管理页查看。');
+    await sendMessage(event, result.ok ? '本群画像已更新。' : '画像暂时没有更新，请在管理页查看。');
   });
-  return {replied:Boolean(sendMessage), reason:receipt};
-}
-
-export async function ownerNoteHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
-  const event = ctx.event;
-  const sendMessage = ctx.sendMessage;
-  const parts = ctx.parts;
-
-  const action = (parts[2] || '').toLowerCase();
-  const noteTarget = (event.atTargets && event.atTargets[0]) || (action === 'show' || action === 'clear' ? parts[3] : parts[2]);
-  const noteText = action === 'show' || action === 'clear'
-    ? parts.slice(4).join(' ').trim()
-    : parts.slice(3).join(' ').trim();
-
-  if (!noteTarget) {
-    const reply = '用法：/wuxin note @某人 内容，/wuxin note show @某人，/wuxin note clear @某人';
-    if (sendMessage) await sendMessage(event, reply);
-    return { replied: Boolean(sendMessage), reason: reply };
-  }
-
-  if (action === 'show') {
-    const db = readDb();
-    const user = db.users.find((entry) => String(entry.groupId) === String(event.groupId) && String(entry.userId) === String(noteTarget));
-    const reply = user?.note ? `${noteTarget} 的备注：${user.note}` : `${noteTarget} 还没有备注。`;
-    if (sendMessage) await sendMessage(event, reply);
-    return { replied: Boolean(sendMessage), reason: reply };
-  }
-
-  const nextNote = action === 'clear' ? '' : noteText;
-  if (action !== 'clear' && !nextNote) {
-    const reply = '备注内容不能为空。用法：/wuxin note @某人 内容';
-    if (sendMessage) await sendMessage(event, reply);
-    return { replied: Boolean(sendMessage), reason: reply };
-  }
-
-  updateDb((draft) => {
-    const existingIndex = draft.users.findIndex(
-      (user) => String(user.groupId) === String(event.groupId) && String(user.userId) === String(noteTarget)
-    );
-    if (existingIndex >= 0) {
-      draft.users[existingIndex] = { ...draft.users[existingIndex], note: nextNote, updatedAt: nowIso() };
-    } else {
-      draft.users.push({
-        id: crypto.randomUUID(),
-        groupId: event.groupId,
-        userId: noteTarget,
-        nickname: noteTarget,
-        policy: 'normal',
-        attentionLevel: 3,
-        allowCommands: false,
-        note: nextNote,
-        createdAt: nowIso(),
-        updatedAt: nowIso()
-      });
-    }
-    draft.adminActions.push({
-      id: crypto.randomUUID(),
-      operatorUserId: event.userId,
-      action: `/wuxin note ${action || 'set'}`,
-      targetUserId: noteTarget,
-      groupId: event.groupId,
-      detail: nextNote || '清除备注',
-      createdAt: nowIso()
-    });
-  });
-
-  const reply = action === 'clear' ? `已清除 ${noteTarget} 的备注。` : `已给 ${noteTarget} 设置备注。`;
-  if (sendMessage) await sendMessage(event, reply);
-  return { replied: Boolean(sendMessage), reason: reply };
+  return { replied: Boolean(sendMessage), reason: receipt };
 }
 
 export async function ownerProfileHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
-  const event = ctx.event;
-  const sendMessage = ctx.sendMessage;
-  const parts = ctx.parts;
-  const subCommand = ctx.subCommand;
-
-  const action = subCommand || 'update';
-  // /w profile show @某人 — view profile
-  if (action === 'show') {
-    const showTarget = (event.atTargets && event.atTargets[0]) || parts[3];
-    if (!showTarget) {
-      const reply = '用法：/w profile show @某人';
-      if (sendMessage) await sendMessage(event, reply);
-      return { replied: Boolean(sendMessage), reason: reply };
-    }
-    const db = readDb();
-    const mem = commandProfile(db, event, showTarget);
-    if (!mem || (!mem.summary && !mem.traits && !mem.speechStyle && !mem.behavior && !mem.preferences)) {
-      const reply = `${showTarget} 还没有画像数据。`;
-      if (sendMessage) await sendMessage(event, reply);
-      return { replied: Boolean(sendMessage), reason: reply };
-    }
-    const recentDynamics = (mem.recentDynamics || []).slice(-5).filter((d) => d.confidence >= 0.2);
-    const dynamicsBlock = recentDynamics.length > 0 ? '\n—— 近期动态（可能临时）——\n' + recentDynamics.map((d) => `${d.topic}：${d.summary}（置信${Math.round(d.confidence * 100)}%）`).join('\n') : '';
-    const profileText = [
-      '—— 长期画像 ——',
-      mem.summary && `整体：${mem.summary}`,
-      mem.traits && `性格：${mem.traits}`,
-      mem.speechStyle && `说话：${mem.speechStyle}`,
-      mem.behavior && `行为：${mem.behavior}`,
-      mem.preferences && `偏好：${mem.preferences}`,
-      dynamicsBlock,
-      `\n发言数：${mem.profileMessageCount || 0} | 最近更新：${mem.lastProfiledAt ? new Date(mem.lastProfiledAt).toLocaleString('zh-CN') : '从未'}`
-    ].filter(Boolean).join('\n');
-    if (sendMessage) await sendForwardText(sendMessage, event, `${mem.nickname || showTarget} 的画像`, profileText);
-    return { replied: Boolean(sendMessage), reason: `查看 ${showTarget} 画像` };
+  const target = ctx.target;
+  const profile =
+    target &&
+    ctx.parts.length === 3 &&
+    /^\d{4,20}$/.test(target) &&
+    conversationMemory(readDb(), ctx.event, target);
+  if (!profile) {
+    const reason = '用法：/w profile @成员。只能更新本群已有的画像。';
+    if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reason);
+    return { replied: !!ctx.sendMessage, reason, status: 'invalid' };
   }
-  // /w profile samples @某人 — show profile evidence
-  if (action === 'samples') {
-    const samplesTarget = (event.atTargets && event.atTargets[0]) || parts[3];
-    if (!samplesTarget) {
-      const reply = '用法：/w profile samples @某人';
-      if (sendMessage) await sendMessage(event, reply);
-      return { replied: Boolean(sendMessage), reason: reply };
-    }
-    const db = readDb();
-    const mem = conversationMemory(db, event, samplesTarget);
-    if (!mem || !(mem.samples || []).length) {
-      const reply = `${samplesTarget} 还没有发言样本。`;
-      if (sendMessage) await sendMessage(event, reply);
-      return { replied: Boolean(sendMessage), reason: reply };
-    }
-    const lines = [
-      '以下是本群中经筛选保留的摘要。',
-      ...mem.samples.slice(-10).map(sample => String(sample.content)),
-    ];
-    if (sendMessage) await sendForwardText(sendMessage, event, `${mem.nickname || samplesTarget} 画像依据`, lines.join('\n'));
-    return { replied: Boolean(sendMessage), reason: `显示 ${samplesTarget} 画像依据` };
-  }
-  // /w profile rule @某人 规则 — set profiling constraint
-  if (action === 'rule') {
-    const ruleTarget = (event.atTargets && event.atTargets[0]) || parts[3];
-    const ruleText = parts.slice(4).join(' ').trim();
-    if (!ruleTarget) {
-      const reply = '用法：/w profile rule @某人 规则内容。例如：/w profile rule @某人 禁止使用负面词汇描述';
-      if (sendMessage) await sendMessage(event, reply);
-      return { replied: Boolean(sendMessage), reason: reply };
-    }
-    let applied = false;
-    updateDb(draft => {
-      const mem = event.type === 'group'
-        ? ensureConversationMemory(draft, {...event, userId:String(ruleTarget)})
-        : commandProfile(draft, event, ruleTarget);
-      if (!mem) return;
-      mem.profilingRule = ruleText;
-      mem.revision++;
-      mem.updatedAt = nowIso();
-      applied = true;
-    });
-    if (!applied) {
-      const reply = '请在对应的已启用群中设置画像约束。';
-      if (sendMessage) await sendMessage(event, reply);
-      return {replied:Boolean(sendMessage), reason:reply};
-    }
-    const reply = ruleText
-      ? `已设置 ${ruleTarget} 的画像约束：${ruleText}`
-      : `已清除 ${ruleTarget} 的画像约束。`;
-    if (sendMessage) await sendMessage(event, reply);
-    return { replied: Boolean(sendMessage), reason: reply };
-  }
-  // /w profile retry @某人 方向 — recalculate profile with guidance
-  if (action === 'retry') {
-    const retryTarget = (event.atTargets && event.atTargets[0]) || parts[3];
-    const guidance = parts.slice(4).join(' ').trim();
-    if (!retryTarget) { const reply = '用法：/w profile retry @某人 画像方向。例如：/w profile retry @某人 重点关注技术和游戏方面的表达'; if (sendMessage) await sendMessage(event, reply); return { replied: Boolean(sendMessage), reason: reply }; }
-    const db = readDb();
-    const mem = commandProfile(db, event, retryTarget);
-    if (!mem) { const reply = '还没有这个用户的记忆数据。'; if (sendMessage) await sendMessage(event, reply); return { replied: Boolean(sendMessage), reason: reply }; }
-    return queueManualProfile(ctx, mem, guidance);
-  }
-  // /w profile clear @某人 — clear profile
-  if (action === 'clear') {
-    const clearTarget = (event.atTargets && event.atTargets[0]) || parts[3];
-    if (!clearTarget) {
-      const reply = '用法：/w profile clear @某人';
-      if (sendMessage) await sendMessage(event, reply);
-      return { replied: Boolean(sendMessage), reason: reply };
-    }
-    updateDb((draft) => {
-      const mem = (draft.memories || []).find((m) => String(m.userId) === String(clearTarget));
-      if (!mem) return;
-      if (event.type === 'group') {
-        const selected = conversationMemory(draft, event, clearTarget);
-        if (selected) mem.profiles = mem.profiles.filter(p => p.id !== selected.id);
-      } else {
-        mem.profiles = [];
-        for (const field of ['summary','traits','speechStyle','behavior','preferences']) mem[field] = '';
-        mem.samples = [];
-        mem.recentDynamics = [];
-        mem.profileMeta = {};
-        mem.pendingCount = 0;
-        mem.lastProfiledAt = '';
-        if (draft.profileV3) delete draft.profileV3[String(clearTarget)];
-      }
-      mem.updatedAt = nowIso();
-    });
-    const reply = `已清除 ${clearTarget} 的画像数据。`;
-    if (sendMessage) await sendMessage(event, reply);
-    return { replied: Boolean(sendMessage), reason: reply };
-  }
-  // /w profile @某人 — update profile (default)
-  const targetUser = (event.atTargets && event.atTargets[0]) || parts[2];
-  if (!targetUser) {
-    const reply = '用法：/w profile @某人（更新）/ /w profile show @某人（查看）/ /w profile clear @某人（清除）';
-    if (sendMessage) await sendMessage(event, reply);
-    return { replied: Boolean(sendMessage), reason: reply };
-  }
-  const db = readDb();
-  const memory = commandProfile(db, event, targetUser);
-  if (!memory) {
-    const reply = '还没有这个用户的记忆数据，等ta多说几句话后再试。';
-    if (sendMessage) await sendMessage(event, reply);
-    return { replied: Boolean(sendMessage), reason: reply };
-  }
-  return queueManualProfile(ctx, memory);
-}
-
-export async function ownerRelationHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
-  const event = ctx.event;
-  const sendMessage = ctx.sendMessage;
-  const parts = ctx.parts;
-  const subCommand = ctx.subCommand;
-
-  const relAction = subCommand || 'show';
-  const targetA = (event.atTargets && event.atTargets[0]) || parts[3];
-  const targetB = (event.atTargets && event.atTargets[1]) || parts[4];
-  if (relAction === 'show') {
-    const db = readDb();
-    const rp = getRelationshipProfile(db, event.groupId, targetA, targetB);
-    if (!rp) {
-      const reply = '这两人还没有关系画像。用 /w relation update @A @B 生成。';
-      if (sendMessage) await sendMessage(event, reply);
-      return { replied: Boolean(sendMessage), reason: reply };
-    }
-    const text = `互动风格：${rp.interactionStyle || '无'}\n共同话题：${rp.commonTopics || '无'}\n语气：${rp.tone || '无'}\nbot策略：${rp.botStrategy || '无'}\n边界：${rp.boundaries || '无'}\n置信：${Math.round((rp.confidence || 0) * 100)}% · ${rp.evidenceCount || 0}条互动`;
-    if (sendMessage) await sendForwardText(sendMessage, event, '群友关系画像', text);
-    return { replied: Boolean(sendMessage), reason: '显示关系画像' };
-  }
-  if (relAction === 'update') {
-    if (sendMessage) await sendMessage(event, '正在生成关系画像…');
-    const db = readDb();
-    const result = await updateRelationshipProfile(db, event.groupId, targetA, targetB);
-    if (!result.ok) { const reply = `生成失败：${result.error}`; if (sendMessage) await sendMessage(event, reply); return { replied: Boolean(sendMessage), error: result.error, reason: reply }; }
-    if (result.skipped) {
-      const reply = `关系画像未保存：${result.reason || '互动证据不足'}（${result.sampleCount || 0}条有效互动）。`;
-      if (sendMessage) await sendMessage(event, reply);
-      return { replied: Boolean(sendMessage), reason: reply };
-    }
-    if (sendMessage) await sendMessage(event, `关系画像已更新（${result.sampleCount}条互动）。`);
-    return { replied: Boolean(sendMessage), reason: '关系画像已更新' };
-  }
-  if (relAction === 'clear') {
-    clearRelationshipProfile(event.groupId, targetA, targetB);
-    if (sendMessage) await sendMessage(event, '已清除关系画像。');
-    return { replied: Boolean(sendMessage), reason: '已清除' };
-  }
-  const reply = '用法：/w relation show|update|clear @某人 @某人';
-  if (sendMessage) await sendMessage(event, reply);
-  return { replied: Boolean(sendMessage), reason: reply };
+  return queueManualProfile(ctx, profile);
 }

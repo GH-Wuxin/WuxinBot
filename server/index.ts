@@ -1,3 +1,5 @@
+import { listProviderModels } from './modelDirectory.js';
+import { normalizeCommandPermissions } from './bot/commands/owner.meta.js';
 import { queryLogEntries } from './logRecords.js';
 import { ownMessageArchiveStatus, startOwnMessageArchive, stopOwnMessageArchive } from './messageFacts.js';
 import { clearOwnArchive } from './messageArchiveStorage.js';
@@ -397,41 +399,7 @@ app.get('/api/codex/status', async (_req, res) => {
 app.get('/api/models', async (req, res) => {
   const db = readDb();
   const provider = String(req.query.provider || db.settings.llmProvider || 'deepseek');
-  const overrideBase = String(req.query.apiBaseUrl || '').trim();
-  try {
-    if (provider === 'codex-app-server') {
-      const models = await listCodexModels(db.settings);
-      return res.json(ok({
-        provider,
-        models: (models || []).map((model) => ({
-          id: String(model.model || model.id || ''),
-          label: String(model.displayName || model.model || model.id || ''),
-        })).filter((model) => model.id),
-      }));
-    }
-    const base = (overrideBase || String(db.settings.apiBaseUrl || '')
-      || (provider === 'deepseek' ? 'https://api.deepseek.com' : '')).replace(/\/$/, '');
-    if (!base) return res.json(ok({ provider, models: [], error: '没有可用的接口地址' }));
-    const key = provider === 'deepseek'
-      ? String(db.settings.deepseekApiKey || db.settings.apiKey || '')
-      : String(db.settings.apiKey || '');
-    const response = await fetch(base + '/models', {
-      headers: key ? { authorization: 'Bearer ' + key } : {},
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!response.ok) return res.json(ok({ provider, models: [], error: '上游返回 ' + response.status }));
-    const data = await response.json();
-    const list = Array.isArray(data?.data) ? data.data : (Array.isArray(data?.models) ? data.models : []);
-    res.json(ok({
-      provider,
-      models: list.map((item) => ({
-        id: String(item.id || item.model || ''),
-        label: String(item.displayName || item.id || item.model || ''),
-      })).filter((model) => model.id),
-    }));
-  } catch (error) {
-    res.json(ok({ provider, models: [], error: (error && error.message) || String(error) }));
-  }
+  res.json(ok(await listProviderModels(db, provider, String(req.query.apiBaseUrl || '').trim())));
 });
 
 app.get('/api/codex/models', async (_req, res) => {
@@ -740,9 +708,7 @@ app.post('/api/settings', async (req, res) => {
     if (pplusChanged) Object.assign(db.settings, pplusPatch);
     if (Array.isArray(db.settings.commandRoles)) {
       const validRoleIds = new Set(db.settings.commandRoles.map((role) => String(role.id)));
-      db.settings.commandPermissions = Object.fromEntries(
-        Object.entries(db.settings.commandPermissions || {}).map(([key, value]) => [key, validRoleIds.has(String(value)) ? value : 'guest'])
-      );
+      db.settings.commandPermissions = normalizeCommandPermissions(db.settings.commandPermissions, db.settings.commandRoles);
       db.users = db.users.map((user) => (
         user.commandRoleId && !validRoleIds.has(String(user.commandRoleId))
           ? { ...user, commandRoleId: '', updatedAt: nowIso() }

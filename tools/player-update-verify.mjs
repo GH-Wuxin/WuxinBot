@@ -84,6 +84,20 @@ try {
   assert.equal(parseOwnerCommandText('/w update').id, 'osuUpdate');
   assert.equal(OWNER_COMMANDS.find(item => item.id === 'osuUpdate').permission, 'all');
 
+  // A network-bound query must not occupy the analysis slot before it is ready.
+  const prepareGate = holdNext('/api/v2/users/11/scores/best?mode=osu&limit=50');
+  const slow = Array.from({length:24},()=>buildPlayerSkillProfilePayload(11));
+  await prepareGate.reached;
+  try {
+    const ready=await Promise.race([buildPlayerSkillProfilePayload(12),
+      new Promise((_,reject)=>setTimeout(()=>reject(Error('slow preparation blocked another player')),6000).unref())]);
+    assert.equal(ready.player.osuId,12);
+  } finally {prepareGate.release()}
+  const joined=await Promise.all(slow);
+  assert.equal(count('/api/v2/users/11/scores/best?mode=osu&limit=50'),1);
+  assert.equal(count('/player/jobs?id=11'),1);
+  assert.ok(joined.every(payload=>payload===joined[0]));
+  console.log('PASS 24 concurrent requests share one preparation and one PP+ job, ready player overtakes network wait');
   const first = await buildPlayerSkillProfilePayload(1);
   assert.equal(first.rows[0].beatmapId, 101);
   assert.equal(first.ppPlus.ppTotal, 1000);

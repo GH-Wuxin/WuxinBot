@@ -61,6 +61,6 @@ export async function run() {
     // in the session. Subsequent turns take the current provider configuration.
     const state={...db,settings:{},usageEvents:[],toolCallLogs:[],messages:db.messages.slice(-220),decisions:db.decisions.slice(-220)};
     return {state,view:{preview:false,run,sent,changes,messageId:event.messageId,
-      decision:{shouldReply:!!result?.replied,reason:consoleValue(result?.reason || result?.error || '')}}};
+      decision:{shouldReply:!!result?.replied,reason:consoleValue(result?.reason || (result && 'error' in result ? result.error : '') || '')}}};
   } finally {await closeSkillCardBrowser();}
 }

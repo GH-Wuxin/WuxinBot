@@ -1,12 +1,8 @@
-// Typed owner-command handler registry.
-// runOwnerCommand resolves a route and indexes this record; there is no
-// runtime fallback handler.
+// Every callable /w action has an explicit handler. Desktop-only operations
+// must not have an execution path here.
 import type { OwnerHandler, OwnerHandlerKey } from './types.js';
 import { ownerAffinityHandler, ownerAffinityRankHandler, ownerDirectiveHandler } from './social.js';
-import {
-  ownerHelpHandler,
-  ownerMyHandler,
-} from './help.js';
+import { ownerHelpHandler, ownerMyHandler } from './help.js';
 import {
   ownerExpHandler,
   ownerLvHandler,
@@ -15,31 +11,25 @@ import {
   ownerStyleHandler,
   ownerTopHandler,
 } from './experience.js';
-import {
-  ownerNoteHandler,
-  ownerProfileHandler,
-  ownerRelationHandler,
-} from './profile.js';
-import {
-  ownerGroupHandler,
-  ownerGroupSettingsHandler,
-  ownerPresetHandler,
-} from './group.js';
+import { ownerProfileHandler } from './profile.js';
+import { ownerGroupHandler, ownerGroupSettingsHandler } from './group.js';
 import {
   ownerModelHandler,
+  ownerRemoteHandler,
   ownerPauseHandler,
   ownerPingHandler,
-  ownerPromptHandler,
   ownerRecalcHandler,
   ownerRefreshHandler,
-  ownerSummarizeHandler,
-  ownerSysfactsHandler,
-  ownerThinkingHandler,
-  ownerWhyHandler,
 } from './system.js';
+import { ownerSummarizeHandler, ownerWhyHandler } from './conversation.js';
 import { ownerOsuHandler } from './osu.js';
 import { ownerMemberPolicyHandler } from './memberPolicy.js';
-import { ownerInfoHandler, ownerPlayerUpdateHandler, ownerSkillFeedbackHandler, ownerSkillHandler } from './skill.js';
+import {
+  ownerInfoHandler,
+  ownerPlayerUpdateHandler,
+  ownerSkillFeedbackHandler,
+  ownerSkillHandler,
+} from './skill.js';
 
 export const OWNER_HANDLER_REGISTRY: Record<OwnerHandlerKey, OwnerHandler> = {
   affinity: ownerAffinityHandler,
@@ -52,11 +42,7 @@ export const OWNER_HANDLER_REGISTRY: Record<OwnerHandlerKey, OwnerHandler> = {
   style: ownerStyleHandler,
   me: ownerMeHandler,
   memberPolicy: ownerMemberPolicyHandler,
-  note: ownerNoteHandler,
   profile: ownerProfileHandler,
-  promptShow: ownerPromptHandler,
-  promptEdit: ownerPromptHandler,
-  promptSavebase: ownerPromptHandler,
   groupAdd: ownerGroupHandler,
   groupProfileShow: ownerGroupHandler,
   groupProfileEdit: ownerGroupHandler,
@@ -66,10 +52,7 @@ export const OWNER_HANDLER_REGISTRY: Record<OwnerHandlerKey, OwnerHandler> = {
   status: ownerGroupSettingsHandler,
   modelShow: ownerModelHandler,
   modelSet: ownerModelHandler,
-  thinking: ownerThinkingHandler,
-  sysfacts: ownerSysfactsHandler,
   summarize: ownerSummarizeHandler,
-  preset: ownerPresetHandler,
   pause: ownerPauseHandler,
   resume: ownerPauseHandler,
   why: ownerWhyHandler,
@@ -82,12 +65,16 @@ export const OWNER_HANDLER_REGISTRY: Record<OwnerHandlerKey, OwnerHandler> = {
   playerUpdate: ownerPlayerUpdateHandler,
   skill: ownerSkillHandler,
   skillFeedback: ownerSkillFeedbackHandler,
-  'osu.help': ownerOsuHandler,
+  llm: ownerRemoteHandler,
+  tasks: ownerRemoteHandler,
+  stop: ownerRemoteHandler,
+  health: ownerRemoteHandler,
+  draw: ownerGroupSettingsHandler,
+  image: ownerGroupSettingsHandler,
+  'osu.help': ownerHelpHandler,
   'osu.bind': ownerOsuHandler,
   'osu.clear.bind': ownerOsuHandler,
   'osu.clear.cooldown': ownerOsuHandler,
   'osu.clear.recommend': ownerOsuHandler,
   'osu.clear.cache': ownerOsuHandler,
-  relationShow: ownerRelationHandler,
-  relationEdit: ownerRelationHandler,
 };

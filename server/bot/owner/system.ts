@@ -1,9 +1,6 @@
-// Owner command handlers for /w system commands (why/pause/prompt/refresh/recalc/
-// ping/model/search/thinking/sysfacts/summarize). Decomposed from
-// server/bot/ownerCommands.ts; permission preambles are handled by dispatch.
-import { defaultPrompt, readDb, updateDb, nowIso } from '../../store.js';
-import { applyUsageTotals, usageEventFields } from '../../usage.js';
+import { readDb, updateDb, nowIso } from '../../store.js';
 import {
+  getHealth,
   getRecalcProgress,
   startRecalc,
   tickRecalc,
@@ -14,26 +11,20 @@ import { maybeUpdateMemoryProfile } from '../memory.js';
 import { activeProfiles, memoryEvent } from '../memoryScope.js';
 import { updateGroupProfile } from '../groupProfile.js';
 import { updateRelationshipProfile } from '../relationshipProfile.js';
-import { completeChat } from '../llm.js';
-import { activeModelName, activateModelProfile, activeProviderLabel, updateProviderSettings } from '../../modelConfig.js';
-import { sanitizeReply, sendForwardText } from '../reply.js';
-import { OWNER_FALLBACK_HELP } from './help.js';
+import {
+  activeModelName,
+  activateModelProfile,
+  activeProviderLabel,
+  updateProviderSettings,
+} from '../../modelConfig.js';
+import { sendForwardText } from '../reply.js';
+import { abortReplyProcess, listReplyProcesses } from '../replyProcesses.js';
+import { playerAnalysisQueueDepth } from '../../bots/playerAnalysisQueue.js';
+import { listProviderModels } from '../../modelDirectory.js';
+import { localBotStatus } from '../../api/osuRoutes.js';
+import { isSystemOwner } from '../social/state.js';
 import { runBackgroundTask } from '../../backgroundTasks.js';
 import type { OwnerHandlerContext, OwnerCommandResult } from './types.js';
-
-export async function ownerWhyHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
-  const db = readDb();
-  const lastDecision = [...(db.decisions || [])].reverse().find((d) => String(d.groupId) === String(ctx.event.groupId));
-  if (!lastDecision) { const reply = '还没有本群的回复决策记录。'; if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply); return { replied: Boolean(ctx.sendMessage), reason: reply }; }
-  const lastMsg = [...(db.messages || [])].reverse().find((m) => String(m.groupId) === String(ctx.event.groupId) && m.role === 'user');
-  const rawReply = `最近一条消息：${lastMsg ? `${lastMsg.nickname || lastMsg.userId}：${(lastMsg.content || '').slice(0, 80)}` : '无'}`
-    + `\n决策：${lastDecision.shouldReply ? '回复了' : '没有回复'}`
-    + `\n原因：${lastDecision.reason}`
-    + `\n时间：${lastDecision.createdAt ? new Date(lastDecision.createdAt).toLocaleString('zh-CN') : '未知'}`;
-  const reply = sanitizeReply(rawReply, db.settings);
-  if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
-  return { replied: Boolean(ctx.sendMessage), reason: reply };
-}
 
 export async function ownerPauseHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
   const pausing = ctx.command === '/pause';
@@ -47,7 +38,7 @@ export async function ownerPauseHandler(ctx: OwnerHandlerContext): Promise<Owner
       targetUserId: 'bot',
       groupId: ctx.event.groupId,
       detail: pausing ? '暂停机器人' : '恢复机器人',
-      createdAt: nowIso()
+      createdAt: nowIso(),
     });
   });
   const reply = pausing ? '已暂停，不再自动回复。用 /w resume 恢复。' : '已恢复，正常参与群聊。';
@@ -55,91 +46,15 @@ export async function ownerPauseHandler(ctx: OwnerHandlerContext): Promise<Owner
   return { replied: Boolean(ctx.sendMessage), reason: reply };
 }
 
-export async function ownerPromptHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
-  // The command parser splits on whitespace. Read the body from the message
-  // so editing a prompt in QQ preserves paragraphs, indentation and examples.
-  let promptText = ctx.event.text;
-  for (const token of ctx.parts.slice(0, 3)) promptText = promptText.trimStart().slice(token.length);
-  promptText = promptText.slice(promptText.startsWith('\r\n') ? 2 : 1);
-  if (ctx.subCommand === 'show') {
-    const db = readDb();
-    const prompt = db.settings.personalityPrompt || '';
-    const reply = `当前完整提示词：\n${prompt}`;
-    if (ctx.sendMessage) await sendForwardText(ctx.sendMessage, ctx.event, 'Wuxin 当前提示词', reply);
-    return { replied: Boolean(ctx.sendMessage), reason: '显示完整提示词' };
-  }
-
-  if (ctx.subCommand === 'reset') {
-    updateDb((draft) => {
-      draft.settings.personalityPrompt = draft.settings.baselinePersonalityPrompt || defaultPrompt;
-      draft.adminActions.push({
-        id: crypto.randomUUID(),
-        operatorUserId: ctx.event.userId,
-        action: '/wuxin prompt reset',
-        targetUserId: 'bot',
-        groupId: ctx.event.groupId,
-        detail: '重置提示词',
-        createdAt: nowIso()
-      });
-    });
-    const reply = '已重置提示词。';
-    if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
-    return { replied: Boolean(ctx.sendMessage), reason: reply };
-  }
-
-  if (ctx.subCommand === 'savebase') {
-    updateDb((draft) => {
-      draft.settings.baselinePersonalityPrompt = draft.settings.personalityPrompt || defaultPrompt;
-      draft.adminActions.push({
-        id: crypto.randomUUID(),
-        operatorUserId: ctx.event.userId,
-        action: '/wuxin prompt savebase',
-        targetUserId: 'bot',
-        groupId: ctx.event.groupId,
-        detail: '保存当前提示词为 reset 基线',
-        createdAt: nowIso()
-      });
-    });
-    const reply = '已把当前提示词保存为 reset 基线。';
-    if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
-    return { replied: Boolean(ctx.sendMessage), reason: reply };
-  }
-
-  if ((ctx.subCommand === 'add' || ctx.subCommand === 'set') && !promptText.trim()) {
-    const reply = '用法：/wuxin prompt add 内容，或 /wuxin prompt set 内容';
-    if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
-    return { replied: Boolean(ctx.sendMessage), reason: reply };
-  }
-
-  if (ctx.subCommand === 'add' || ctx.subCommand === 'set') {
-    updateDb((draft) => {
-      draft.settings.personalityPrompt = ctx.subCommand === 'set' || !draft.settings.personalityPrompt
-        ? promptText
-        : `${draft.settings.personalityPrompt}\n\n${promptText}`;
-      draft.adminActions.push({
-        id: crypto.randomUUID(),
-        operatorUserId: ctx.event.userId,
-        action: `/wuxin prompt ${ctx.subCommand}`,
-        targetUserId: 'bot',
-        groupId: ctx.event.groupId,
-        detail: promptText.slice(0, 240),
-        createdAt: nowIso()
-      });
-    });
-    const reply = ctx.subCommand === 'set' ? '已覆盖提示词。' : '已追加提示词规则。';
-    if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
-    return { replied: Boolean(ctx.sendMessage), reason: reply };
-  }
-
-  if (ctx.sendMessage) await ctx.sendMessage(ctx.event, OWNER_FALLBACK_HELP);
-  return { replied: Boolean(ctx.sendMessage), reason: '未知 prompt 指令' };
-}
-
 export async function ownerRefreshHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
   const state = getRecalcProgress();
-  if (state.running) { const reply = `正在重算中：${state.done}/${state.total}（${state.label}）`; if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply); return { replied: Boolean(ctx.sendMessage), reason: reply }; }
+  if (state.running) {
+    const reply = `正在重算中：${state.done}/${state.total}（${state.label}）`;
+    if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
+    return { replied: Boolean(ctx.sendMessage), reason: reply };
+  }
   const db = readDb();
-  const mems = activeProfiles(db).filter(m => m.pendingIds.length || m.samples.length);
+  const mems = activeProfiles(db).filter((m) => m.pendingIds.length || m.samples.length);
   const gps = (db.groups || []).filter((g) => g.enabled);
   const rels = (db.relationshipProfiles || []).filter((r) => r.enabled !== false);
   const total = mems.length + gps.length + rels.length;
@@ -149,59 +64,73 @@ export async function ownerRefreshHandler(ctx: OwnerHandlerContext): Promise<Own
   // QQ side saw no answer at all. Dispatch it as detached work and report
   // progress through /w recalc.
   void runBackgroundTask('recalc.qq', async () => {
-  let pCount = 0, gCount = 0, rCount = 0;
-  let pFailed = 0, gFailed = 0, rFailed = 0;
-  let failure = '';
-  try {
-    for (const mem of mems) {
-      if (getRecalcProgress().stopped) break;
-      try {
-        const outcome = await maybeUpdateMemoryProfile(memoryEvent(mem), { force:true, kind:'memory-recalc' });
-        if (outcome.ok) pCount++;
-        else pFailed++;
-      } catch (error) {
-        pFailed++;
-        console.error('[recalc] memory profile failed:', mem.userId, String(error?.message || error).slice(0, 200));
+    let pCount = 0,
+      gCount = 0,
+      rCount = 0;
+    let pFailed = 0,
+      gFailed = 0,
+      rFailed = 0;
+    let failure = '';
+    try {
+      for (const mem of mems) {
+        if (getRecalcProgress().stopped) break;
+        try {
+          const outcome = await maybeUpdateMemoryProfile(memoryEvent(mem), { force: true, kind: 'memory-recalc' });
+          if (outcome.ok) pCount++;
+          else pFailed++;
+        } catch (error) {
+          pFailed++;
+          console.error(
+            '[recalc] memory profile failed:',
+            mem.userId,
+            String(error?.message || error).slice(0, 200)
+          );
+        }
+        tickRecalc();
       }
-      tickRecalc();
-    }
-    for (const g of gps) {
-      if (getRecalcProgress().stopped) break;
-      try {
-        const r = await updateGroupProfile(readDb(), g.groupId);
-        if (r.ok) gCount++;
-      } catch (error) {
-        gFailed++;
-        console.error('[recalc] group profile failed:', g.groupId, String(error?.message || error).slice(0, 200));
+      for (const g of gps) {
+        if (getRecalcProgress().stopped) break;
+        try {
+          const r = await updateGroupProfile(readDb(), g.groupId);
+          if (r.ok) gCount++;
+        } catch (error) {
+          gFailed++;
+          console.error(
+            '[recalc] group profile failed:',
+            g.groupId,
+            String(error?.message || error).slice(0, 200)
+          );
+        }
+        tickRecalc();
       }
-      tickRecalc();
-    }
-    for (const rp of rels) {
-      if (getRecalcProgress().stopped) break;
-      try {
-        const r = await updateRelationshipProfile(readDb(), rp.groupId, rp.userA, rp.userB);
-        if (r?.ok !== false && !r?.skipped) rCount++;
-      } catch (error) {
-        rFailed++;
-        console.error('[recalc] relationship profile failed:', rp.groupId, String(error?.message || error).slice(0, 200));
+      for (const rp of rels) {
+        if (getRecalcProgress().stopped) break;
+        try {
+          const r = await updateRelationshipProfile(readDb(), rp.groupId, rp.userA, rp.userB);
+          if (r?.ok !== false && !r?.skipped) rCount++;
+        } catch (error) {
+          rFailed++;
+          console.error(
+            '[recalc] relationship profile failed:',
+            rp.groupId,
+            String(error?.message || error).slice(0, 200)
+          );
+        }
+        tickRecalc();
       }
-      tickRecalc();
+    } catch (error) {
+      failure = String(error?.message || error).slice(0, 300);
+      console.error('[recalc] QQ端重算异常结束:', failure);
+    } finally {
+      if (getRecalcProgress().running) {
+        const failed = pFailed + gFailed + rFailed;
+        const summary = failed
+          ? `QQ端重算完成：成功 ${pCount + gCount + rCount}/${total}，失败 ${failed}`
+          : 'QQ端全部重算完成';
+        finishRecalc(getRecalcProgress().stopped ? 'QQ端已停止' : failure ? `QQ端重算失败：${failure}` : summary);
+      }
     }
-  } catch (error) {
-    failure = String(error?.message || error).slice(0, 300);
-    console.error('[recalc] QQ端重算异常结束:', failure);
-  } finally {
-    if (getRecalcProgress().running) {
-      const failed = pFailed + gFailed + rFailed;
-      const summary = failed
-        ? `QQ端重算完成：成功 ${pCount + gCount + rCount}/${total}，失败 ${failed}`
-        : 'QQ端全部重算完成';
-      finishRecalc(getRecalcProgress().stopped
-        ? 'QQ端已停止'
-        : (failure ? `QQ端重算失败：${failure}` : summary));
-    }
-  }
-  if (failure) console.error('[recalc] QQ端重算失败:', failure);
+    if (failure) console.error('[recalc] QQ端重算失败:', failure);
   });
   const reply = `已开始全局重算：个人画像 ${mems.length} 份、群画像 ${gps.length} 群、关系画像 ${rels.length} 对。用 /w recalc 查看进度。`;
   if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
@@ -210,8 +139,12 @@ export async function ownerRefreshHandler(ctx: OwnerHandlerContext): Promise<Own
 
 export async function ownerRecalcHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
   const state = getRecalcProgress();
-  if (!state.running) { const reply = '当前没有正在进行的重算。'; if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply); return { replied: Boolean(ctx.sendMessage), reason: reply }; }
-  const pct = state.total > 0 ? Math.round(state.done / state.total * 100) : 0;
+  if (!state.running) {
+    const reply = '当前没有正在进行的重算。';
+    if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
+    return { replied: Boolean(ctx.sendMessage), reason: reply };
+  }
+  const pct = state.total > 0 ? Math.round((state.done / state.total) * 100) : 0;
   const bar = '█'.repeat(pct / 10) + '░'.repeat(10 - pct / 10);
   const reply = `${state.label}\n[${bar}] ${pct}%\n${state.done}/${state.total} 已完成`;
   if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
@@ -224,181 +157,116 @@ export async function ownerPingHandler(ctx: OwnerHandlerContext): Promise<OwnerC
   return { replied: Boolean(ctx.sendMessage), reason: reply };
 }
 
+async function respond(ctx: OwnerHandlerContext, text: string, status: OwnerCommandResult['status'] = 'ok') {
+  if (ctx.sendMessage) await ctx.sendMessage(ctx.event, text);
+  return { replied: !!ctx.sendMessage, reason: status === 'ok' ? '已处理 ' + ctx.command : text, status };
+}
+
 export async function ownerModelHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
-  const arg = String(ctx.parts[2] || '').trim();
-  const currentSettings = readDb().settings;
-  const knownModels = currentSettings.llmProvider === 'codex-app-server'
-    ? ['gpt-5.6-luna', 'gpt-5.6-terra', 'gpt-5.6-sol']
-    : [
-        'mimo-v2.5', 'mimo-v2.5-pro', 'mimo-v2-omni', 'mimo-v2-pro',
-        'deepseek-v4-flash', 'deepseek-v4-pro', 'deepseek-chat', 'deepseek-reasoner'
-      ];
-  if (!arg || arg === 'show') {
-    const db = readDb();
-    const credential = db.settings.llmProvider === 'codex-app-server'
-      ? '认证：ChatGPT 登录'
-      : `API Key：${db.settings.apiKey ? '已配置' : '未配置'}`;
-    const reply = `当前模型：${activeModelName(db.settings)}\n接口：${activeProviderLabel(db.settings)}\n${credential}`;
-    if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
-    return { replied: Boolean(ctx.sendMessage), reason: '显示当前模型' };
-  }
-  if (arg === 'list') {
-    const reply = `可选模型：
-${knownModels.join('\n')}
-也可以直接填写当前接口支持的自定义模型名。`;
-    if (ctx.sendMessage) await sendForwardText(ctx.sendMessage, ctx.event, 'Wuxin 模型列表', reply);
-    return { replied: Boolean(ctx.sendMessage), reason: '显示模型列表' };
-  }
-
-  let switchedSettings;
-  updateDb((draft) => {
-    draft.settings = draft.settings.llmProvider === 'codex-app-server'
-      ? updateProviderSettings(draft.settings, { codexModel: arg })
-      : activateModelProfile(draft.settings, arg);
-    switchedSettings = draft.settings;
-    draft.adminActions.push({
-      id: crypto.randomUUID(),
-      operatorUserId: ctx.event.userId,
-      action: '/wuxin model',
-      targetUserId: 'bot',
-      groupId: ctx.event.groupId,
-      detail: `模型切换为 ${activeModelName(draft.settings)}；接口=${activeProviderLabel(draft.settings)}`,
-      createdAt: nowIso()
-    });
-  });
-  const missingCredential = switchedSettings?.llmProvider !== 'codex-app-server' && !switchedSettings?.apiKey;
-  const reply = `已切换模型：${activeModelName(switchedSettings)}\n接口：${activeProviderLabel(switchedSettings)}${missingCredential ? '\n注意：该接口的 API Key 尚未配置，请到控制台“模型”页填写。' : ''}`;
-  if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
-  return { replied: Boolean(ctx.sendMessage), reason: reply };
-}
-
-export async function ownerThinkingHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
-  const arg = (ctx.parts[2] || '').toLowerCase();
-  if (arg === 'off' || arg === 'simple' || arg === 'detail') {
-    updateDb((draft) => { draft.settings.thinkingNoticeMode = arg; });
-    const labels = { off: '已关闭思考提示', simple: '已设为简短提示（正在思考…）', detail: '已设为详细提示（含模型名）' };
-    const reply = labels[arg] || `已设为 ${arg} 模式`;
-    if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
-    return { replied: Boolean(ctx.sendMessage), reason: reply };
-  }
-  if (arg === 'slow') {
-    const delayMs = parseInt(ctx.parts[3], 10);
-    const delay = Number.isFinite(delayMs) && delayMs >= 500 ? delayMs : 3000;
-    updateDb((draft) => { draft.settings.thinkingNoticeMode = 'slow'; draft.settings.thinkingNoticeDelayMs = delay; });
-    const reply = `已设为慢请求提示模式，${delay}ms 内未回复才提示"正在思考…"。`;
-    if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
-    return { replied: Boolean(ctx.sendMessage), reason: reply };
-  }
-  if (arg === 'status') {
-    const db = readDb();
-    const mode = db.settings.thinkingNoticeMode || 'slow';
-    const delay = db.settings.thinkingNoticeDelayMs || 3000;
-    const labels = { off: '关闭', simple: '简短提示', detail: '详细提示（含模型名）', slow: `慢请求提示（${delay}ms 延迟）` };
-    const reply = `思考提示：${labels[mode] || mode}`;
-    if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
-    return { replied: Boolean(ctx.sendMessage), reason: reply };
-  }
-  const reply = '用法：/w thinking off|simple|detail|slow [毫秒]|status。默认 slow 3000ms。例如 /w thinking slow 5000';
-  if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
-  return { replied: Boolean(ctx.sendMessage), reason: reply };
-}
-
-export async function ownerSysfactsHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
-  const arg = (ctx.parts[2] || '').toLowerCase();
-  if (arg === 'on' || arg === 'off') {
-    updateDb((draft) => { draft.settings.ignoreSystemFacts = arg === 'on'; });
-    const reply = arg === 'on' ? '已开启纯人设模式，底层系统信息不再注入。' : '已关闭纯人设模式，底层系统信息恢复注入。';
-    if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
-    return { replied: Boolean(ctx.sendMessage), reason: reply };
-  }
-  if (arg === 'status') {
-    const db = readDb();
-    const reply = `纯人设模式：${db.settings.ignoreSystemFacts ? '已开启（底层信息不注入）' : '已关闭（底层信息正常注入）'}。`;
-    if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
-    return { replied: Boolean(ctx.sendMessage), reason: reply };
-  }
-  const reply = '用法：/w sysfacts on|off|status';
-  if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
-  return { replied: Boolean(ctx.sendMessage), reason: reply };
-}
-
-export async function ownerSummarizeHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
-  const countArg = parseInt(ctx.parts[2], 10);
-  const N = Number.isFinite(countArg) && countArg >= 5 ? countArg : 50;
-
-  if (N < 5 || N > 500) {
-    const reply = '总结消息条数范围：5-500。';
-    if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
-    return { replied: Boolean(ctx.sendMessage), reason: reply };
-  }
-
   const db = readDb();
-  const groupMessages = (db.messages || [])
-    .filter((m) => String(m.groupId) === String(ctx.event.groupId))
-    .filter((m) => m.content && m.content.trim())
-    .slice(-N);
-
-  if (groupMessages.length < 5) {
-    const reply = '这个群的聊天记录还太少（至少需要 5 条有内容的发言），没法总结。';
-    if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
-    return { replied: Boolean(ctx.sendMessage), reason: reply };
+  if (!isSystemOwner(db, ctx.event) || ctx.event.type !== 'private')
+    return respond(ctx, '仅所有者私聊可用。', 'denied');
+  const arg = ctx.parts[2] || '';
+  if (!arg || ctx.subCommand === 'show')
+    return respond(ctx, activeProviderLabel(db.settings) + ' · ' + activeModelName(db.settings));
+  const result = await listProviderModels(db);
+  const models = result.models.map((m) => m.id).filter((id) => id && !id.includes('['));
+  if (!models.length)
+    return respond(ctx, '暂时读不到当前接口的模型列表。保留原设置，可在 Desktop 检查接口。', 'error');
+  if (ctx.subCommand === 'list') {
+    if (ctx.sendMessage) await sendForwardText(ctx.sendMessage, ctx.event, '可选模型', models.join('\n'));
+    return { replied: !!ctx.sendMessage, reason: '显示当前接口模型列表' };
   }
+  if (!models.includes(arg)) return respond(ctx, '列表里没有这个模型，请用 /w model list 查看。', 'invalid');
+  const previous = db.settings;
+  const latest = readDb();
+  if (
+    !isSystemOwner(latest, ctx.event) ||
+    latest.settings.llmProvider !== previous.llmProvider ||
+    latest.settings.apiBaseUrl !== previous.apiBaseUrl ||
+    activeModelName(latest.settings) !== activeModelName(previous)
+  )
+    return respond(ctx, '查询期间配置已变化，请重新选择。', 'denied');
+  updateDb((draft) => {
+    draft.settings =
+      draft.settings.llmProvider === 'codex-app-server'
+        ? updateProviderSettings(draft.settings, { codexModel: arg })
+        : activateModelProfile(draft.settings, arg);
+    audit(draft, ctx, 'model', arg);
+  });
+  return respond(ctx, '已切换模型 ' + arg);
+}
 
-  const formatted = groupMessages.map((m) => {
-    const time = new Date(m.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-    const name = m.nickname || m.userId || '未知';
-    return `[${time}] ${name}：${m.content}`;
-  }).join('\n');
+function audit(db: any, ctx: OwnerHandlerContext, action: string, detail: string) {
+  db.adminActions.push({
+    id: crypto.randomUUID(),
+    operatorUserId: ctx.event.userId,
+    action: '/w ' + action,
+    targetUserId: 'bot',
+    groupId: ctx.event.groupId,
+    detail,
+    createdAt: nowIso(),
+  });
+}
 
-  const summaryPrompt = `请用简洁中文总结以下 ${groupMessages.length} 条 QQ 群聊消息，用 2-5 条要点概括主要话题和讨论内容。不要提及具体 QQ 号，用"有人/群友"代替。`;
-
-  try {
-    const response = await completeChat(db, {
-      model: activeModelName(db.settings),
-      messages: [
-        { role: 'system', content: '你是群聊总结助手，用中文输出。' },
-        { role: 'user', content: `${summaryPrompt}\n\n${formatted}` }
-      ],
-      temperature: 0.3,
-      maxTokens: 500,
-      timeoutMs: 45_000,
-      label: '群聊总结'
-    });
-
-    const summary = response.text || '无法生成总结。';
-
+export async function ownerRemoteHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
+  const db = readDb();
+  if (!isSystemOwner(db, ctx.event) || ctx.event.type !== 'private')
+    return respond(ctx, '仅所有者私聊可用。', 'denied');
+  if (ctx.command === '/llm') {
+    if (ctx.parts.length !== 3 || !['on', 'off'].includes(ctx.subCommand))
+      return respond(ctx, '用法：/w llm on|off', 'invalid');
     updateDb((draft) => {
-      if (!response.usage?.accounted) draft.usage.requests += 1;
-      applyUsageTotals(draft.usage, response.usage);
-      if (!draft.usageEvents) draft.usageEvents = [];
-      draft.usageEvents.push({
-        id: crypto.randomUUID(),
-        groupId: ctx.event.groupId,
-        userId: ctx.event.userId,
-        model: response.model || activeModelName(db.settings),
-        provider: response.provider || db.settings.llmProvider,
-        ...usageEventFields(response.usage),
-        createdAt: nowIso()
-      });
-      draft.adminActions.push({
-        id: crypto.randomUUID(),
-        operatorUserId: ctx.event.userId,
-        action: `/wuxin summarize ${N}`,
-        targetUserId: 'group',
-        groupId: ctx.event.groupId,
-        detail: `总结 ${groupMessages.length} 条消息`,
-        createdAt: nowIso()
-      });
+      draft.settings.llmEnabled = ctx.subCommand === 'on';
+      audit(draft, ctx, 'llm', ctx.subCommand);
     });
-
-    if (ctx.sendMessage) await sendForwardText(ctx.sendMessage, ctx.event, `群聊总结 (${groupMessages.length}条)`, summary);
-    return { replied: Boolean(ctx.sendMessage), text: summary, reason: `总结 ${groupMessages.length} 条消息` };
-  } catch (error) {
-    const reply = `总结失败：${error.message}`;
-    if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
-    updateDb((draft) => {
-      draft.usage.errors += 1;
-    });
-    return { replied: Boolean(ctx.sendMessage), error: error.message, reason: reply };
+    return respond(ctx, ctx.subCommand === 'on' ? '全局 LLM 已开启。' : '全局 LLM 已关闭，独立指令保持可用。');
   }
+  const jobs = listReplyProcesses().filter((job) => !job.aborted && job.messageId !== ctx.event.messageId);
+  if (ctx.command === '/tasks') {
+    const rows = jobs.map((j) =>
+      [
+        j.id,
+        j.groupId === 'private' ? '私聊' : db.groups.find((g) => String(g.groupId) === j.groupId)?.name || '群聊',
+        j.nickname || '成员',
+        j.stage,
+        Math.floor(j.elapsedMs / 1000) + 's',
+      ]
+        .join(' · ')
+        .replaceAll('[', '［')
+    );
+    const text = [
+      '玩家分析队列 ' + playerAnalysisQueueDepth(),
+      ...(rows.length ? rows : ['暂无进行中的回复']),
+    ].join('\n');
+    if (ctx.sendMessage) await sendForwardText(ctx.sendMessage, ctx.event, '当前任务', text);
+    return { replied: !!ctx.sendMessage, reason: '查看任务' };
+  }
+  if (ctx.command === '/stop') {
+    const id = ctx.parts[2];
+    if (ctx.parts.length !== 3 || !jobs.some((j) => j.id === id))
+      return respond(ctx, '请用 /w tasks 确认正在运行的任务 ID。', 'invalid');
+    const result = abortReplyProcess(id);
+    return respond(
+      ctx,
+      result.ok ? '已中止这轮回复。已提交的外部计算可能继续运行。' : '这轮回复已结束。',
+      result.ok ? 'ok' : 'invalid'
+    );
+  }
+  const health = getHealth();
+  const bots = await localBotStatus();
+  return respond(
+    ctx,
+    [
+      'QQ · ' + (health.onebot.accountOnline && health.onebot.transportConnected ? '在线' : '未确认在线'),
+      '全局暂停 · ' + (db.settings.globalPaused ? '是' : '否'),
+      'LLM · ' +
+        (db.settings.llmEnabled === false ? '关闭' : activeModelName(db.settings)) +
+        ' · 近期失败 ' +
+        health.llm.recentFailures,
+      '本地服务端口',
+      ...bots.map((b) => b.id + ' · ' + (b.up ? '可连接' : '未连接')),
+      '玩家分析队列 · ' + playerAnalysisQueueDepth(),
+    ].join('\n')
+  );
 }

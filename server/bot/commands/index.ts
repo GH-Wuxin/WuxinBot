@@ -70,18 +70,18 @@ function wuxinEntry(meta: (typeof OWNER_COMMANDS)[number]): CommandHelpEntry {
   const profileFamily = ['profile', 'note', 'me', 'nick', 'style'].includes(meta.id) ? 'profile' : 'administration';
   return {
     id: meta.id,
-    family: ['osuHelp', 'osuBind'].includes(meta.id) ? 'osu' : profileFamily,
+    family: meta.group === 'osu!' ? 'osu' : profileFamily,
     group: meta.group,
     namespace: 'wuxin',
     canonicalSyntax: meta.syntax,
-    aliases: [],
+    aliases: meta.aliases,
     description: meta.description,
     permission: meta.permission,
     visibility: meta.visibility,
     discoverability: meta.discoverability,
     status: meta.status,
     execution: meta.execution,
-    ...(meta.tags ? { tags: meta.tags } : {}),
+    tags: meta.tags,
     permissionKey: meta.permissionKey,
     implementationRefs: meta.implementationRefs,
   };
@@ -195,6 +195,13 @@ export function commandKnowledgeText(entry: CommandHelpEntry): string {
     `【用途】${entry.description}`,
     `【权限】${permissionSentence(entry.permission)}`,
   ];
+  if(entry.namespace==='wuxin'){
+    const meta=OWNER_COMMANDS.find(m=>m.id===entry.id);
+    if(meta?.scope==='private')lines.push('【范围】仅限所有者私聊');
+    if(meta?.scope==='group')lines.push('【范围】当前群');
+    if(meta?.level)lines.push('【个人等级】Lv.'+meta.level);
+    if(meta?.aliases.length)lines.push('【兼容写法】'+meta.aliases.map(a=>'/w '+a).join('、'));
+  }
   const cooldown = cooldownSentence(entry.cooldown);
   if (cooldown) lines.push(`【冷却】${cooldown}`);
   if (entry.namespace === 'quick' && entry.id === 'score') {
@@ -246,7 +253,7 @@ export function buildCapabilitySummaryDocs(): Array<{
     for (const family of SUMMARY_FAMILIES) {
       const seenSyntax = new Set<string>();
       const listed = entries.filter((entry) => {
-        if (entry.namespace === 'wuxin' && entry.family === 'osu') return false;
+        if (entry.namespace === 'wuxin_osu') return false;
         if (family !== 'all' && entry.family !== family) return false;
         if (entry.status !== 'active') return false;
         if (!canViewCommand(entry.visibility, perms)) return false;
