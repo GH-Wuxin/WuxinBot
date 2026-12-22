@@ -1,4 +1,5 @@
 import { listCodexModels } from './codexAppServer.js';
+import { fetchOpenAI } from './openAITransport.js';
 
 export async function listProviderModels(db: any, provider = db.settings.llmProvider, overrideBase = '') {
   try {
@@ -24,7 +25,7 @@ export async function listProviderModels(db: any, provider = db.settings.llmProv
       provider === 'deepseek'
         ? String(db.settings.deepseekApiKey || db.settings.apiKey || '')
         : String(db.settings.apiKey || '');
-    const response = await fetch(base + '/models', {
+    const response = await fetchOpenAI(base + '/models', {
       headers: key ? { authorization: 'Bearer ' + key } : {},
       signal: AbortSignal.timeout(10_000),
     });

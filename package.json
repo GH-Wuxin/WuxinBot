@@ -83,7 +83,7 @@
     "social:failure:verify": "node --import tsx tools/social-failure-verify.mjs",
     "mention-length:verify": "node --import tsx tools/mention-length-verify.mjs",
     "chat-level-pp:verify": "node --import tsx tools/chat-level-pp-verify.mjs",
-    "openai:params:verify": "node --import tsx tools/openai-params-verify.mjs && node --import tsx tools/openai-responses-verify.mjs && node --import tsx tools/openai-responses-loop-verify.mjs",
+    "openai:params:verify": "node --import tsx tools/openai-transport-verify.mjs && node --import tsx tools/openai-params-verify.mjs && node --import tsx tools/openai-responses-verify.mjs && node --import tsx tools/openai-responses-loop-verify.mjs",
     "openai:pricing:verify": "node --import tsx tools/openai-pricing-verify.mjs && node --import tsx tools/openai-usage-verify.mjs",
     "affection:verify": "node --import tsx tools/affection-verify.mjs",
     "social:v2:replay": "node --import tsx tools/social-v2-replay.mjs",
@@ -112,6 +112,7 @@
     "sharp": "^0.35.3",
     "tsx": "^4.22.3",
     "typescript": "^6.0.3",
+    "undici": "^6.29.0",
     "vite": "^6.4.3",
     "ws": "^8.21.0"
   },

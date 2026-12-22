@@ -8,6 +8,7 @@ import sharp from 'sharp';
 import { runBackgroundTask } from '../backgroundTasks.js';
 import type { LlmTool, LlmToolCall, ToolResult } from '../bots/types.js';
 import { fetchBoundedBody } from '../httpBody.js';
+import { fetchOpenAI } from '../openAITransport.js';
 import { llmWorkAllowed, llmRequestSignal } from '../llmPolicy.js';
 import { conversationKey, messageAccount } from '../messageFacts.js';
 import { sourceDetails } from '../messageProvenance.js';
@@ -280,7 +281,7 @@ async function makeImage(plan: DrawPlan, target: DrawSource | undefined,
   }
   signal.throwIfAborted();
   const upstream = await fetchBoundedBody('https://api.openai.com/v1/images/' + (inputs.length ? 'edits' : 'generations'),
-    { method: 'POST', headers, body, redirect: 'error', cache: 'no-store', signal }, 240_000, MAX_RESPONSE_BYTES);
+    { method: 'POST', headers, body, redirect: 'error', cache: 'no-store', signal }, 240_000, MAX_RESPONSE_BYTES, fetchOpenAI);
   if (!upstream.response.ok) throw new DrawFailure('draw_provider_error', upstream.response.status);
   const result = JSON.parse(upstream.bytes.toString('utf8'));
   const encoded = result?.data?.[0]?.b64_json;

@@ -7,6 +7,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import OpenAI from 'openai';
+import { fetchOpenAI } from '../openAITransport.js';
 import { recordLlmSuccess, recordLlmError } from '../health.js';
 import { completeCodexAppServerChat, codexInvocationConfig } from '../codexAppServer.js';
 import { apiHostFromUrl, mergeLlmUsage, OPENAI_OFFICIAL_HOST } from '../usage.js';
@@ -440,7 +441,8 @@ export function createLLMClient(db, requestedModel = db.settings.model) {
     settings: resolvedSettings,
     client: new OpenAI({
       apiKey,
-      baseURL: baseURL || undefined
+      baseURL: baseURL || undefined,
+      fetch: provider === 'openai-compatible' ? fetchOpenAI : undefined
     })
   };
 }
