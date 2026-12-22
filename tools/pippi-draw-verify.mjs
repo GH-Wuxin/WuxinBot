@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { after, test } from 'node:test';
+import sharp from 'sharp';
 import { createTestDataDir, assertNotProduction } from './test-isolation.mjs';
 
 const dataDir = createTestDataDir('wuxin-pippi-draw');
@@ -14,7 +15,10 @@ const selfRef = await fs.readFile(new URL('../server/assets/pippi-draw-reference
 const selfRefHash = createHash('sha256').update(selfRef).digest('hex');
 const fixturePrompt = '画一只骑车的鹈鹕，横版构图，保留脚踏车的完整轮廓。';
 const upstreamErrorText = 'DRAW_TEST_PROVIDER_ERROR_SHOULD_NOT_BE_IN_TRACE';
-const calls = { chat: [], images: [], qq: [], media: [] };
+const calls = { chat: [], images: [], qq: [], media: [], avatars: [] };
+const portrait = await sharp({create:{width:48,height:48,channels:3,background:'#5bcee1'}}).png().toBuffer();
+const portraitHash = createHash('sha256').update(portrait).digest('hex');
+const portraitData = portrait.toString('base64');
 const nativeFetch = globalThis.fetch;
 let plan;
 let modelReply;
@@ -35,6 +39,12 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
 // not an accidental production API charge or QQ message.
 globalThis.fetch = async (input, init) => {
   const address = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+  if (address.origin === 'https://q1.qlogo.cn' || address.origin === 'https://p.qlogo.cn') {
+    assert.equal(init.redirect, 'error');
+    assert.equal(new Headers(init.headers).has('authorization'), false);
+    calls.avatars.push(address);
+    return new Response(portrait, { headers: { 'content-type': 'image/png' } });
+  }
   const openAiChat = address.origin === 'https://api.openai.com' && ['/v1/responses', '/v1/chat/completions'].includes(address.pathname);
   const deepSeekChat = address.origin === 'https://api.deepseek.com' && ['/chat/completions', '/v1/chat/completions'].includes(address.pathname);
   if (openAiChat || deepSeekChat) {
@@ -57,7 +67,7 @@ globalThis.fetch = async (input, init) => {
     }
     if (address.pathname.endsWith('/responses')) {
       return json({ id: 'response-fixture', status: 'completed', model,
-        output: tool ? [{ type: 'function_call', call_id: tool.id, name: tool.name, arguments: tool.arguments, status: 'completed' }] :
+        output: tool ? [tool].flat().map(t=>({ type: 'function_call', call_id: t.id, name: t.name, arguments: t.arguments, status: 'completed' })) :
           [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: publicText }] }],
         usage: { input_tokens: 100, output_tokens: 30, total_tokens: 130 } });
     }
@@ -83,7 +93,12 @@ globalThis.fetch = async (input, init) => {
   if (address.origin === 'http://127.0.0.1:29012') {
     const data = JSON.parse(init.body);
     if (address.pathname === '/get_msg') return json({ status: 'ok', retcode: 0, data: quoteResult });
-    if (address.pathname === '/get_group_member_info') return json({ status: 'ok', retcode: 0, data: { nickname: 'pippi' } });
+    if (address.pathname === '/get_group_member_list') return json({ status: 'ok', retcode: 0, data: [
+      {group_id: GROUP_ON,user_id:9981,card:'同名',nickname:'画师甲'}, {group_id: GROUP_ON,user_id:9982,card:'同名',nickname:'画师乙'},
+    ] });
+    if (address.pathname === '/get_group_member_info') return json({ status: 'ok', retcode: 0, data: {
+      nickname: 'pippi', group_id: data.group_id, user_id: data.user_id === 9983 ? 0 : data.user_id,
+    } });
     assert.equal(address.pathname, '/send_group_msg');
     calls.qq.push(data);
     return json({ status: 'ok', retcode: 0, data: { message_id: ++nextMessage } });
@@ -104,6 +119,8 @@ const { listRequestTraces } = await import('../server/requestTrace.ts');
 const { buildPippiDrawCapability, isAllowedDrawAttachmentUrl, reservePippiDraw } = await import('../server/bot/pippiDraw.ts');
 const { extractImageInputs } = await import('../server/bot/cleaning.ts');
 const { listPromptCalls } = await import('../server/promptStudio.ts');
+const { avatarSession, AVATAR_TOOL } = await import('../server/bot/qqAvatar.ts');
+const { inspectCapabilities } = await import('../server/bot/introspection.ts');
 const QQ = 900000019;
 const REQUESTER = 900000018;
 const GROUP_ON = 1201;
@@ -320,6 +337,182 @@ test('a Draw call from an actual DeepSeek fallback cannot enqueue work', () => {
   }, true, async () => assert.fail('a blocked draw may not send'), 'deepseek');
   assert.equal(outcome.result.error, 'draw_deepseek_unavailable');
   assert.equal(outcome.reservation, undefined);
+});
+
+const avatarCall = (targets, extra = {}) => ({
+  id: 'avatar-call', name: AVATAR_TOOL, arguments: JSON.stringify({ targets, ...extra }), type: 'function',
+});
+const avatarEvent = () => ({
+  source:'onebot', type:'group', groupId:String(GROUP_ON), messageId:'1100', userId:String(REQUESTER),
+  raw:{ self_id:QQ }, socialDirect:true, text:'看看画师甲和同名', atTargets:[String(QQ), '9981', '9983', 'all'],
+  replyMessageId:'1000', quotedMessage:{verified:true, messageId:'1000', scope:'group:' + GROUP_ON,
+    accountId:String(QQ), userId:'9982'},
+});
+
+test('avatars are silent and private to the inspecting turn, the next request sees the original before Draw', async () => {
+  const previous = { ...readDb().settings };
+  try {
+    for (const saving of [false, true]) {
+      updateDb(db => Object.assign(db.settings, {visionMode:'on', socialV2Enabled:false, tokenSavingMode:saving}));
+      reset({ prompt:'给头像戴一顶帽子', targets:['avatar:1'] });
+      firstCall = avatarCall(['sender']);
+      await emit(saving ? 1101 : 1102, GROUP_ON, '给我头像戴一顶帽子');
+      assert.equal((await waitForBackgroundTasks(5000)).drained, true);
+      assert.equal(calls.avatars.length,1);
+      assert.equal(calls.avatars[0].searchParams.get('nk'),String(REQUESTER));
+      assert.equal(calls.avatars[0].searchParams.get('s'),'0');
+      assert.equal(calls.chat.length,2);
+      const first=JSON.stringify(calls.chat[0]), second=JSON.stringify(calls.chat[1]);
+      assert.ok(!first.includes(portraitData) && !first.includes('avatar:1'));
+      assert.ok(second.includes(portraitData) && second.includes('avatar:1（sender）'));
+      assert.ok(!second.includes('qlogo.cn'));
+      const draw=calls.chat[1].tools.map(t=>t.function||t).find(t=>t.name==='Draw');
+      assert.ok(draw.parameters.properties.targets.items.enum.includes('avatar:1'));
+      assert.equal(calls.images.length,1);
+      assert.equal(calls.images[0].path,'/v1/images/edits');
+      assert.deepEqual(calls.images[0].parts,[portraitHash]);
+      assert.equal(calls.images[0].args.prompt,'给头像戴一顶帽子\n保持原画风。');
+      assert.equal(calls.qq.length,2, 'only draw acknowledgement and finished image');
+      assert.ok(!JSON.stringify(calls.qq).includes(portraitData));
+    }
+    reset();
+    firstCall=avatarCall(['sender','self','group']);
+    modelReply='三张都是青色的。';
+    await emit(1103, GROUP_ON, '比较一下我的头像、你的头像和群头像');
+    assert.equal(calls.avatars.length,3);
+    assert.equal(calls.avatars[1].searchParams.get('nk'),String(QQ));
+    assert.equal(calls.avatars[2].pathname,'/gh/'+GROUP_ON+'/'+GROUP_ON+'/0');
+    assert.equal(calls.qq.length,1);
+    assert.ok(!JSON.stringify(calls.qq).includes('[CQ:image'));
+    const input=JSON.stringify(calls.chat[1]);
+    assert.ok(['avatar:1（sender）','avatar:2（self）','avatar:3（group）'].every(label=>input.includes(label)));
+    assert.equal(input.split(portraitData).length-1,3);
+    reset();
+    await emit(1104, GROUP_ON, '今天怎么样？');
+    assert.equal(calls.avatars.length,0);
+    assert.ok(!JSON.stringify(calls.chat).includes(portraitData));
+  } finally {
+    updateDb(db=>Object.assign(db.settings,{visionMode:previous.visionMode,socialV2Enabled:previous.socialV2Enabled,tokenSavingMode:previous.tokenSavingMode}));
+  }
+});
+
+test('a Draw issued before inspection in the same response waits for a real vision round', async () => {
+  const { visionMode, socialV2Enabled } = readDb().settings;
+  updateDb(db=>Object.assign(db.settings,{visionMode:'on',socialV2Enabled:false}));
+  try {
+    reset({ prompt:'和 Pippi 合照', references:['avatar:1','pippi_self'] });
+    firstCall = [
+      {id:'too-soon',name:'Draw',type:'function',arguments:JSON.stringify({prompt:'blind draw'})},
+      avatarCall(['sender']),
+    ];
+    await emit(1107,GROUP_ON,'用我的头像画一张和你的合照');
+    await waitForBackgroundTasks(5000);
+    assert.equal(calls.chat.length,2);
+    assert.ok(JSON.stringify(calls.chat[1]).includes(portraitData));
+    assert.equal(calls.images.length,1);
+    assert.deepEqual(calls.images[0].parts,[portraitHash,selfRefHash]);
+    assert.equal(calls.images[0].args.prompt,'和 Pippi 合照\n保持原画风。');
+  } finally {updateDb(db=>Object.assign(db.settings,{visionMode,socialV2Enabled}));}
+});
+
+test('avatar send needs original request text and never stores the binary in history or diagnostics', async () => {
+  const old=readDb().settings.socialV2Enabled;
+  updateDb(db=>{db.settings.socialV2Enabled=false;});
+  try {
+    reset();
+    firstCall=avatarCall(['sender'],{action:'send'});
+    await emit(1105,GROUP_ON,'看看我的头像');
+    assert.equal(calls.avatars.length,0);
+    reset();
+    firstCall=avatarCall(['sender'],{action:'send',sendRequest:'@你发我头像原图'});
+    modelReply='给你。';
+    await emit(1106,GROUP_ON,'发我头像原图');
+    await waitForBackgroundTasks(4000);
+    assert.equal(calls.avatars.length,1);
+    assert.equal(calls.qq.length,1);
+    assert.ok(calls.qq[0].message.includes('[CQ:image,file=base64://'+portraitData+']'));
+    assert.ok(!JSON.stringify(calls.chat).includes(portraitData));
+    for(const data of [listPromptCalls(),listRequestTraces(),readDb().messages]) {
+      assert.ok(!JSON.stringify(data).includes(portraitData.slice(0,100)));
+      assert.ok(!JSON.stringify(data).includes('q1.qlogo.cn'));
+    }
+  } finally {updateDb(db=>{db.settings.socialV2Enabled=old;});}
+});
+
+test('scoped lookup, exact nickname, blocked members, forged quotes and unobserved draw handles', async () => {
+  reset();
+  const db=structuredClone(readDb());
+  db.settings.visionMode='on';
+  const event=avatarEvent();
+  const create=e=>avatarSession(db,e,true,()=>db);
+  const run=(session,targets,extra={})=>session.execute({id:'probe',function:avatarCall(targets,extra)},0);
+  const session=create(event);
+  assert.equal((await run(session,['sender'],{action:'send',sendRequest:'发我的头像'})).ok,false);
+  assert.equal(inspectCapabilities(db,event,{id:'feature.qq_avatar'}).items[0].state,'available');
+  const first=await run(session,['mention:1','quoted']);
+  assert.equal(first.ok,true);
+  assert.deepEqual(calls.avatars.map(u=>u.searchParams.get('nk')),['9981','9982']);
+  assert.equal(session.seen().length,0);
+  session.confirmVision([]);
+  assert.equal(session.seen().length,0);
+  session.confirmVision(first.metadata.visionImages);
+  assert.equal(session.seen().length,2);
+  assert.equal((await run(session,['member:画师甲'])).ok,true);
+  assert.equal(calls.avatars.length,2, 'same turn reuses the exact source');
+  assert.equal((await run(session,['member:画师甲'],{refresh:true})).ok,true);
+  assert.equal(calls.avatars.length,3);
+  reset();
+  for (const id of ['member:同名','member:9981','member:画师乙','mention:2','mention:3','9981','https://invalid/','file:///foo']) {
+    assert.equal((await run(session,[id])).ok,false,id);
+  }
+  for (const override of [{verified:false},{accountId:'other'},{scope:'group:1202'},{messageId:'999'}]) {
+    assert.equal((await run(create({...event,quotedMessage:{...event.quotedMessage,...override}}),['quoted'])).ok,false);
+  }
+  const privateSession=create({...event,type:'private',groupId:'private'});
+  assert.equal((await run(privateSession,['group'])).ok,false);
+  assert.equal((await run(privateSession,['mention:1'])).ok,false);
+  assert.equal(create({...event,type:'private',userId:'9981'}),undefined);
+  assert.equal(create({...event,accountId:'other'}),undefined);
+  const draw=reservePippiDraw(db,event,{id:'bad-draw',function:{name:'Draw',arguments:JSON.stringify({prompt:'改图',targets:['avatar:1']})}},
+    true,async()=>assert.fail('unseen avatar may not draw'));
+  assert.equal(draw.result.error,'draw_avatar_unseen');
+  assert.equal(draw.reservation,undefined);
+  const omitted=reservePippiDraw(db,event,{id:'no-image',function:{name:'Draw',arguments:JSON.stringify({prompt:'照着头像画'})}},
+    true,async()=>assert.fail('an inspected portrait cannot silently be replaced by text'),undefined,session.seen());
+  assert.equal(omitted.result.error,'draw_avatar_missing');
+  assert.equal(omitted.reservation,undefined);
+  db.users.push({groupId:String(GROUP_ON),userId:'9981',policy:'blocked'});
+  assert.equal(session.allowed(db),false);
+  assert.equal((await run(create(event),['mention:1'])).ok,false);
+  assert.equal((await run(create(event),['member:画师甲'])).ok,false);
+  assert.equal(calls.avatars.length,0);
+});
+
+test('invalid avatar data, exhausted image slots, and permissions changed during download fail closed', async () => {
+  const db=structuredClone(readDb());
+  Object.assign(db.settings,{visionMode:'on',visionMaxImages:1});
+  const event=avatarEvent();
+  const session=avatarSession(db,event,true,()=>db);
+  const read=(count=0)=>session.execute({id:'guard',function:avatarCall(['sender'])},count);
+  const previous=globalThis.fetch;
+  let requests=0;
+  try {
+    globalThis.fetch=async()=>{
+      requests++;
+      if(requests===1) return new Response('not an image',{headers:{'content-type':'image/jpeg'}});
+      db.groups[0].enabled=false;
+      return new Response(portrait,{headers:{'content-type':'image/png'}});
+    };
+    assert.equal((await read(1)).ok,false);
+    assert.equal(requests,0);
+    assert.equal((await read()).ok,false);
+    assert.equal((await read()).ok,false);
+    assert.equal(requests,2);
+    assert.equal(session.offered().length,0);
+    session.confirmVision([]);
+    assert.equal(session.pending(),true);
+    assert.equal(avatarSession(db,event,true,()=>db),undefined);
+  } finally {globalThis.fetch=previous;}
 });
 
 test('self-portrait uses bundled exact 6820; reference-only requests go to edits', async () => {

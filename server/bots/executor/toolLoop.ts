@@ -7,6 +7,7 @@ import { withStickerReplyInstruction } from '../../bot/stickers/finalReply.js';
 import { normalizePlayerName } from '../playerName.js';
 import { toolArgumentsForTrace, traceEvent } from '../../requestTrace.js';
 import { thinkingParamsForLevel } from '../../bot/llm.js';
+import { tokenSaving } from '../../bot/tokenSaving.js';
 import type { LlmCompletionMeta } from '../../bot/llm.js';
 import { emptyTurnState, reasoningEnabledFor, reasoningInput } from '../../bot/reasoningRouter.js';
 import type { LlmCallRole, ReasoningDecision, ReasoningLevel, ReasoningInput, ReasoningShadowRecord, ReasoningShadowSink, ReasoningTurnState } from '../../bot/reasoningRouter.js';
@@ -763,7 +764,11 @@ export async function runToolLoop(
       hasDirectPayload,
       previousToolFailed,
     });
-    const plannerDecision = decideCall(plannerInput.callRole, plannerInput);
+    // Offering a silent reference tool must preserve the saving chat policy.
+    const savingChat = options.lightweightToolsOnly && tokenSaving(db);
+    const plannerDecision: ReasoningDecision = savingChat && plannerInput.callRole === 'conversation'
+      ? {level:'low', source:'rule', reasonCode:'token_saving'}
+      : decideCall(plannerInput.callRole, plannerInput);
     const plannerWire = wireForLevel(plannerDecision.level);
     const thinkingOn = plannerWire.thinking?.type === 'enabled';
     // A model may finish immediately after a tool result, before the bounded
@@ -791,8 +796,8 @@ export async function runToolLoop(
         timeoutMs: TOOL_PLANNING_TIMEOUT_MS,
         model,
         label: label ? `${label} [工具循环 ${iterations}]` : undefined,
-        ...(options.lightweightToolsOnly && !thinkingOn ? { responseFormat: typeof finalResponseFormat === 'function' ? finalResponseFormat() : finalResponseFormat } : {}),
-        ...(options.lightweightToolsOnly ? { promptModule: 'conversation' } : {}),
+        ...(options.lightweightToolsOnly && !thinkingOn && !savingChat ? { responseFormat: typeof finalResponseFormat === 'function' ? finalResponseFormat() : finalResponseFormat } : {}),
+        ...(options.lightweightToolsOnly ? { promptModule: savingChat ? 'conversation_saving' : 'conversation' } : {}),
         traceRole: plannerInput.callRole,
         tracePurpose: directPayloadIsTerminal ? 'tool_result_lead' : 'tool_planning',
         retainToolsOnEmpty: Boolean(evidenceRequirement && !evidenceRequirementSatisfied),
@@ -958,7 +963,9 @@ export async function runToolLoop(
       const candidates = toolCalls
         .slice(0, executableThisResponse)
         .filter((call) => {
-          if (batchDuplicateIds.has(call.id) || call.function?.name === 'Draw') return false;
+          // Avatar batches fetch their own targets in parallel, but reserve
+          // vision slots and check visibility in the order of the tool calls.
+          if (batchDuplicateIds.has(call.id) || call.function?.name === 'Draw' || call.function?.name === 'inspect_qq_avatar') return false;
           const capability = String(osuCapabilityForToolCall(call) || '');
           // 发图工具必须串行：渲染服务是单客户端管道，并发只会互相排队。
           const isImageCapability = capability === 'score_image' || capability.endsWith('_image');
@@ -1084,11 +1091,13 @@ export async function runToolLoop(
         }
       }
 
-      const hasDirectDelivery = Boolean(
-        result.ok && ((result.images?.length || 0) > 0 || acceptedDirectContent)
-      );
+      const avatarTool = result.metadata?.provider === 'qq-avatar';
+      const imageCount = result.ok ? (result.images?.length || 0) + (avatarTool ? result.deliverOnlyImages?.length || 0 : 0) : 0;
+      const hasDirectDelivery = Boolean(result.ok && (imageCount > 0 || acceptedDirectContent));
       let toolNote = '';
-      if (acceptedDirectContent) {
+      if (avatarTool) {
+        toolNote = imageCount ? '原图由系统随回复附上。' : '仅供本轮看图，不转发，不播报查看过程。';
+      } else if (acceptedDirectContent) {
         toolNote = '[交付说明：系统会在你的回复后原样附上完整结果。你可以根据上面的数据给出 pippi 的自然评价——说出你的真实看法，不用限制长度。但有一个硬规则：你引用的任何数字（PP、准确率、星数、combo）和 Mod 组合必须与上面工具返回的数据逐字一致，不准脑补、不准美化、不准四舍五入。]';
       } else if (hasDirectDelivery) {
         toolNote = deliverDirectContent
@@ -1104,7 +1113,7 @@ export async function runToolLoop(
       const modelToolContent = structuredToolResults
         ? buildV2ModelToolResult(tc, result, {
             safeContent,
-            imageCount: result.ok ? (result.images?.length || 0) : 0,
+            imageCount,
             directContentAttached: Boolean(acceptedDirectContent),
             nextStepHint: toolNote || undefined,
           })
@@ -1122,7 +1131,7 @@ export async function runToolLoop(
           toolName: tc.function?.name || '',
           capability: osuCapabilityForToolCall(tc) || null,
           evidenceLength: safeContent.length,
-          imageCount: result.ok ? (result.images?.length || 0) : 0,
+          imageCount,
           directContentAttached: Boolean(acceptedDirectContent),
           modelWillDecideAgain: true,
         });

@@ -1,6 +1,7 @@
 // @ts-nocheck -- legacy runtime module; new typed modules remain checked by tsc.
 import { tokenSaving } from './bot/tokenSaving.js';
 import { DRAW_TOOL_NAME, buildPippiDrawCapability, reservePippiDraw, type DrawReservation } from './bot/pippiDraw.js';
+import { AVATAR_TOOL, avatarSession } from './bot/qqAvatar.js';
 import { recordAssistantContext, messageAccount } from './messageFacts.js';
 import { buildIntrospectionTools, executeIntrospection, INTROSPECTION_TOOL_NAMES } from './bot/introspection.js';
 import { conversationReferenceTools } from './bot/referenceTools.js';
@@ -608,10 +609,12 @@ export function conversationPlan(liveDb, event, canSend = true) {
   const drawTool = canSend ? draw?.tool : undefined;
   const visionImages = resolveConversationVisionImages(liveDb, event);
   const recentImage = recentImageToolForTurn(liveDb, event);
+  const avatars = avatarSession(liveDb, event, canSend);
   const references = savingMode ? [] : conversationReferenceTools(liveDb, event);
   const toolsForTurn = [
     ...references.map(reference => reference.tool),
     ...(recentImage ? [recentImage.tool] : []),
+    ...(avatars ? [avatars.tool] : []),
     ...(drawTool ? [drawTool] : []),
     ...botTools,
     ...(osuSearchEnabled ? buildOsuSearchTools() : []),
@@ -626,7 +629,7 @@ export function conversationPlan(liveDb, event, canSend = true) {
     };
   }
   return { savingMode, agentRuntimeMode, modelFirstRuntime, botTools, imageTools, osuSearchEnabled, draw, drawTool,
-    visionImages, recentImage, references, toolsForTurn, immediate };
+    visionImages, recentImage, avatars, references, toolsForTurn, immediate };
 }
 
 async function generateConversationReply(event, sendMessage, decision) {
@@ -729,7 +732,7 @@ async function generateConversationReply(event, sendMessage, decision) {
     const stickerReplyEnabled = stickerCapability.enabled;
     const stickerReplyInstruction = stickerCapability.instruction;
 
-    const { botTools, imageTools, osuSearchEnabled, draw, drawTool, visionImages, recentImage, references, toolsForTurn, immediate } = plan;
+    const { botTools, imageTools, osuSearchEnabled, draw, drawTool, visionImages, recentImage, avatars, references, toolsForTurn, immediate } = plan;
     if (draw && (drawTool || !draw.tool)) {
       if (drawTool) responseOptions.maxTokens = Math.max(responseOptions.maxTokens || 0, 4096);
       if (messages[0]?.role === 'system') messages[0].content += '\n\n' + draw.prompt;
@@ -815,20 +818,27 @@ async function generateConversationReply(event, sendMessage, decision) {
       let osuSearchCalls = 0;
       let toolLoopModel = '';
       let toolLoopProvider = '';
+      let avatarInBatch = false;
       const executeConversationTool = async (toolCall, context) => {
         assertLlmTurnActive();
         if (inSandbox && toolCall?.function?.name === DRAW_TOOL_NAME) {
           return {toolCallId:toolCall.id,ok:false,content:'沙盒仅展示绘图请求，未实际生成或发送。',error:'sandbox_skipped'};
         }
         if (toolCall?.function?.name === DRAW_TOOL_NAME) {
-          const prepared = reservePippiDraw(readDb(), event, toolCall, Boolean(drawTool), originalSend, toolLoopProvider || undefined);
-          if (drawTool) {
+          if (avatarInBatch || avatars?.pending()) {
+            return { toolCallId: toolCall.id, ok: false, error: 'draw_avatar_pending',
+              content: '未排队。先看本轮实际附上的头像，下一轮再调用 Draw，直接用原图编号。' };
+          }
+          const prepared = reservePippiDraw(readDb(), event, toolCall, Boolean(drawTool), originalSend,
+            toolLoopProvider || undefined, avatars?.seen());
+          if (drawTool && prepared.result.final) {
             drawReservation = prepared.reservation;
             drawOutcome = prepared;
           }
           return prepared.result;
         }
-        const progressTool = progress?.toolStarted(String(toolCall?.function?.name || ''));
+        const isAvatar = toolCall?.function?.name === AVATAR_TOOL;
+        const progressTool = isAvatar ? undefined : progress?.toolStarted(String(toolCall?.function?.name || ''));
         let succeeded = false;
         const finishTool = result => {
           usedTool = true;
@@ -846,7 +856,7 @@ async function generateConversationReply(event, sendMessage, decision) {
               const exists = visionImages.some((existing) => (
                 typeof existing === 'string' ? existing : String(existing?.url || existing?.file || '')
               ) === key);
-              if (!exists) visionImages.push(image);
+              if (image?.avatarId || !exists) visionImages.push(image);
             }
           }
           replySources.push({module:'tool',operation:String(toolCall?.function?.name||'unknown'),
@@ -856,6 +866,10 @@ async function generateConversationReply(event, sendMessage, decision) {
           return result;
         };
         try {
+          if (isAvatar && avatars) {
+            stopStatusNotices();
+            return finishTool(await avatars.execute(toolCall, visionImages.length));
+          }
           const reference = references.find(item => item.tool.function.name === toolCall?.function?.name);
           if (reference) return finishTool(reference.execute(readDb(), toolCall));
           if (recentImage && toolCall?.function?.name === recentImage.tool.function.name) {
@@ -922,10 +936,23 @@ async function generateConversationReply(event, sendMessage, decision) {
 
       const harnessChat = async (db: any, opts: any) => {
         updateReplyProcessStage('生成中');
-        const result = await completeWithReplyProgress(db,opts,progress,(current,request)=>completeChat(current,{
-          ...request,
-          visionImages,label:request.label||'Bot Harness',
-        }));
+        const offered = avatars?.offered() || [];
+        const result = await completeWithReplyProgress(db,opts,progress,async (current,request)=>{
+          const activeDraw = drawTool && offered.length ? buildPippiDrawCapability(current, event, offered)?.tool : undefined;
+          let attached = [];
+          const completion = await completeChat(current,{
+            ...request, visionImages, label:request.label||'Bot Harness',
+            tools: activeDraw ? request.tools?.map(t => t.function.name === DRAW_TOOL_NAME ? activeDraw : t) : request.tools,
+            onVisionAttached: images => { attached = images; },
+            beforeDispatch: () => {
+              request.beforeDispatch?.();
+              if (offered.length && !avatars.allowed(readDb())) throw new Error('头像在当前会话中已不可用');
+            },
+          });
+          avatars?.confirmVision(attached);
+          return completion;
+        });
+        avatarInBatch = result.raw?.choices?.[0]?.message?.tool_calls?.some(c => c.function?.name === AVATAR_TOOL);
         toolLoopModel = String(result?.model || toolLoopModel || '');
         toolLoopProvider = String(result?.provider || toolLoopProvider || '');
         return result;
@@ -1309,7 +1336,10 @@ async function generateConversationReply(event, sendMessage, decision) {
 
     let deliveredText = [replyText, toolDirectContent].filter(Boolean).join('\n\n');
     if (!deliveredText && !modelStickerCqCode && imageCqCodes.length === 0) return { replied: false, reason: 'empty_reply' };
-    if (isReplyProcessAborted() || socialDeliveryGuard(readDb(), event)) return { replied: false, reason: 'delivery_cancelled' };
+    const deliveryDb = readDb();
+    if (isReplyProcessAborted() || socialDeliveryGuard(deliveryDb, event) || (avatars && !avatars.allowed(deliveryDb))) {
+      return { replied: false, reason: 'delivery_cancelled' };
+    }
     const deliveredMediaImages = toolImages.map(toolImageToMediaInput).filter(Boolean);
 
     // Missing optional presentation metadata is still ordinary chat. Preserve

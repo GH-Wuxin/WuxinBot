@@ -49,6 +49,7 @@ const secretValue = /\bBearer\s+[A-Za-z0-9._~+\/-]+=*|\b(?:sk|sess|key)-[A-Za-z0
 
 export function safeString(value: unknown, max = MAX_STRING) {
   return String(value ?? '')
+    .replace(/(?:base64:\/\/|data:image\/[\w.+-]+;base64,)[a-z0-9+/=]+/gi, '[image omitted]')
     .replace(secretValue, '[REDACTED]')
     .replace(/((?:authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|cookie|password|passwd|secret)\s*["']?\s*[:=]\s*["']?)[^"',\s}]+/gi, '$1[REDACTED]')
     .slice(0, max);
@@ -61,6 +62,10 @@ function parseToolArguments(value: unknown) {
 
 export function toolArgumentsForTrace(toolName: unknown, value: unknown) {
   const args = parseToolArguments(value);
+  if (toolName === 'inspect_qq_avatar') {
+    const input = args as {action?: unknown; targets?: unknown} | null;
+    return { action: input?.action === 'send' ? 'send' : 'inspect', count: Array.isArray(input?.targets) ? input.targets.length : 0 };
+  }
   if (toolName !== 'Draw') return args;
   // Show the prompt supplied to Draw, without retaining unrelated fields
   // or malformed argument text. The trace still applies normal secret redaction.

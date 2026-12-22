@@ -7,6 +7,7 @@ import { socialDeliveryGuard } from './social/runtime.js';
 import { generatePippiNotice, sendOptionalNotice } from './notice.js';
 import { registerPublicFeature } from './features.js';
 import { tokenSaving } from './tokenSaving.js';
+import { AVATAR_TOOL } from './qqAvatar.js';
 import { sourceDetails } from '../messageProvenance.js';
 import { parseStickerReply, withStickerReplyInstruction, STICKER_REPLY_RESPONSE_FORMAT } from './stickers/finalReply.js';
 import type { SocialEvent } from './social/types.js';
@@ -142,6 +143,7 @@ export async function completeWithReplyProgress(db: any, options: any, progress:
   const firstOptions = { ...options, responseFormat: STICKER_REPLY_RESPONSE_FORMAT,
     messages: withStickerReplyInstruction(options.messages, progress.instruction()) };
   const first = await complete(firstOptions);
+  if (first.raw?.choices?.[0]?.message?.tool_calls?.some(call => call.function?.name === AVATAR_TOOL)) return first;
   const parsed = parseStickerReply(first.text);
   if (parsed.responsePhase !== 'acknowledge') return first;
   if (progress.hasStarted()) throw new Error('模型重复了开场阶段，没有完成正文');

@@ -385,12 +385,14 @@ export async function resolveVisionImageUrl(db, image, options = {}) {
 }
 
 export async function attachVisionImages(db, messages, images = [], options = {}) {
+  options.onVisionAttached?.([]);
   if (!images?.length) return messages;
   const provider = llmProvider(db);
   const requestedModel = options.model || options.overrideModel || db.settings.model;
   if (provider === 'deepseek' && !isDeepSeekVisionModel(requestedModel)) return messages;
   const maxImages = Math.max(1, Math.min(6, Number(db.settings.visionMaxImages || 3)));
   const usable = [];
+  const attached = [];
   const errors = [];
   const deadline = Date.now() + Math.max(1, Math.min(30_000, Number(db.settings.visionImageTimeoutMs || 8000), options.timeoutMs ?? Infinity));
   for (const image of images.slice(0, maxImages)) {
@@ -400,6 +402,10 @@ export async function attachVisionImages(db, messages, images = [], options = {}
       const visionRemainingMs = deadline - Date.now();
       if (visionRemainingMs <= 0) { errors.push('图片准备阶段超时'); break; }
       const url = await withTimeout(resolveVisionImageUrl(db, image, { ...options, visionRemainingMs }), visionRemainingMs, '图片准备');
+      if (image.avatarId && image.avatarLabel) {
+        usable.push({ type: 'text', text: 'QQ 头像 ' + image.avatarId + '（' + image.avatarLabel + '），仅本轮可用。' });
+      }
+      attached.push(image);
       usable.push({ type: 'image_url', image_url: { url } });
     } catch (error) {
       options.signal?.throwIfAborted();
@@ -417,12 +423,13 @@ export async function attachVisionImages(db, messages, images = [], options = {}
     ? last.content.filter((part) => part.type === 'text').map((part) => part.text).join('\n')
     : String(last.content || '');
   const note = usable.length
-    ? `\n\n【视觉输入】本轮已附带 ${usable.length} 张图片。请只基于实际附带图片回答；如果图片不可读，明确说明。`
+    ? `\n\n【视觉输入】本轮已附带 ${attached.length} 张图片。请只基于实际附带图片回答；如果图片不可读，明确说明。`
     : `\n\n【视觉输入】收到图片占位符，但图片传输失败：${errors.slice(0, 2).join('；')}。不能编造图片内容。`;
   next[lastIndex] = {
     ...last,
     content: [{ type: 'text', text: text + note }, ...usable]
   };
+  options.onVisionAttached?.(attached);
   return next;
 }
 

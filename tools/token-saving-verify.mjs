@@ -250,7 +250,8 @@ try {
     await processIncoming(event({userId:'10001',messageId:'saving-sticker-osu',text:'pippi 用雨沐查我的最近成绩，再发个打招呼表情',nickname:'Owner',atTargets:['10002'],images:[],raw:{}}),async(_event,text)=>{
       sent.push(String(text)); return {outcome:'confirmed_success',messageId:'sticker-receipt'};
     });
-    assert.equal(calls.length,1); assert.equal(calls[0].tools,undefined);
+    assert.equal(calls.length,1);
+    assert.deepEqual(calls[0].tools.map(tool => tool.function.name), ['inspect_qq_avatar']);
     assert.equal(calls[0].reasoning_effort,'low'); assert.equal(calls[0].thinking.type,'enabled');
     assert.equal(calls[0].response_format,undefined); assert.equal(calls[0].max_tokens,undefined);
     assert.ok(!JSON.stringify(calls[0]).includes('osu_get_player') && !JSON.stringify(calls[0]).includes('query_osu'));

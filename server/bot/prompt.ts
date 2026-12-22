@@ -151,7 +151,7 @@ function stickerHistoryNotice(message) {
  * 名字来自入库时查好的 mentions；查不到就退回号码，保持原样。逐段扫，不用正则
  * —— 这里只是替换固定前缀，模式匹配是多余的风险。
  */
-function renderMentions(text, mentions, selfQq) {
+export function renderMentions(text, mentions, selfQq) {
   const raw = String(text || '');
   if (!raw.includes('[CQ:at,qq=')) return raw;
   const byQq = new Map();
