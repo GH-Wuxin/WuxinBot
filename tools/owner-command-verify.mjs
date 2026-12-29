@@ -78,12 +78,13 @@ async function main() {
 
   const run = async (text, overrides = {}, permissions = { isOwner: false, isAdmin: false }) => {
     const sent = [];
+    const destinations = [];
     const result = await handleOwnerCommand(
       event({ text, ...overrides }),
-      async (_event, reply) => { sent.push(String(reply)); },
+      async (destination, reply) => { destinations.push(destination); sent.push(String(reply)); },
       permissions,
     );
-    return { result, sent, text: sent.join('\n') };
+    return { result, sent, destinations, text: sent.join('\n') };
   };
 
   const routeFor = (text, permissions = { isOwner: true, isAdmin: false }) => {
@@ -118,7 +119,9 @@ async function main() {
     ['/w affinity 10003', 'affinity', '10003'],
     ['/w 好感榜', 'affinityRank', ''],
     ['/w 好感排名', 'affinityRank', ''],
-    ['/w affinity-top 全局', 'affinityRank', '全局'],
+    ['/w affinity-top 全局', 'affinityRankGlobal', '全局'],
+    ['/w why', 'why', ''],
+    ['/w why qq:12345:67890', 'whyRequest', 'qq:12345:67890'],
     ['/w 指令', 'ownerDirective', ''],
     ['/w 指令 list', 'ownerDirective', 'list'],
     ['/w 指令 set 称呼 简洁回答', 'ownerDirective', 'set 称呼 简洁回答'],
@@ -129,7 +132,7 @@ async function main() {
     ['/wuxin affinity 10003', 'affinity', '10003'],
     ['/wuxin 好感榜', 'affinityRank', ''],
     ['/wuxin 好感排名', 'affinityRank', ''],
-    ['/wuxin affinity-top 全局', 'affinityRank', '全局'],
+    ['/wuxin affinity-top 全局', 'affinityRankGlobal', '全局'],
     ['/wuxin 指令 list', 'ownerDirective', 'list'],
     ['/wuxin directive list', 'ownerDirective', 'list'],
     ['/w group add 测试群', 'groupAdd', 'add 测试群'],
@@ -244,10 +247,6 @@ async function main() {
   ];
   for (const [text, handlerKey] of routeCases) {
     const route = routeFor(text);
-    if(handlerKey==='modelShow'||handlerKey==='modelSet'){
-      assert.equal(route.status,'denied');
-      continue;
-    }
     assert.equal(route.kind, 'handler', text);
     assert.equal(route.handlerKey, handlerKey, text);
   }
@@ -291,8 +290,21 @@ async function main() {
     assert.match(result.text, /本群/, text);
   }
   result = await run('/w 好感榜 全局', { userId: OWNER }, { isOwner: true, isAdmin: false });
-  assert.match(result.text, /仅限所有者私聊/);
-  assert.doesNotMatch(result.text, /10003/);
+  assert.equal(result.result.status, 'ok');
+  assert.deepEqual(result.destinations.map(e => [e.type, e.groupId, e.userId]), [
+    ['private', 'private', OWNER], ['group', GROUP, OWNER]
+  ]);
+  assert.match(result.sent[0], /全局/);
+  assert.match(result.sent[0], /10003/);
+  assert.doesNotMatch(result.sent[1], /10003/);
+  const publicReplies = [];
+  const failed = await handleOwnerCommand(event({ text: '/w affinity-top global', userId: OWNER }), async (e, text) => {
+    if (e.type === 'private') throw new Error('PRIVATE_DELIVERY_ERROR');
+    publicReplies.push(text);
+  });
+  assert.equal(failed.status, 'error');
+  assert.equal(publicReplies.length, 1);
+  assert.doesNotMatch(publicReplies[0], /10003|PRIVATE_DELIVERY_ERROR/);
   result = await run('/w 好感榜', { userId: OWNER, type: 'private', groupId: 'private' }, { isOwner: true, isAdmin: false });
   assert.match(result.text, /Pippi 好感榜/);
   assert.match(result.text, /全局/);

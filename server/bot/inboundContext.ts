@@ -236,17 +236,15 @@ export function recentImageToolForTurn(db, event) {
 }
 
 /**
- * The `osu` group mode is a hard ingress boundary, not a reply preference.
- * `/w mode` is the sole non-osu escape hatch so an administrator can leave the
- * mode after enabling it. Natural-language osu! questions are intentionally not
- * accepted because answering them would require the LLM.
+ * In osu-only groups, explicit management commands return before chat processing.
+ * Ordinary messages still bypass the LLM, chat history and profile updates.
  */
-export function allowedByOsuCommandOnlyMode(event, quickMatch = null) {
+export function allowedByOsuCommandOnlyMode(event, quickMatch = null, isOwner = false) {
   const text = String(event?.text || '').trim();
   const parts = text.split(/\s+/);
   if (['/w','/wuxin'].includes(parts[0].toLowerCase())) {
     const entry = matchOwnerCommand(parts);
-    return entry ? allowedInOsuMode(entry) : parts[1]?.toLowerCase() === 'osu';
+    return entry ? allowedInOsuMode(entry, isOwner) : parts[1]?.toLowerCase() === 'osu';
   }
   return quickMatch?.def?.kind === 'osu';
 }

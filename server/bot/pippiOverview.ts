@@ -1,6 +1,7 @@
 import { presenceSnapshot, visibleMood } from './presence.js';
 import { activeOwnerDirectives, readSocialPerson, readSocialView } from './social/state.js';
 import { readAffinityRanking, socialMemberNames } from './social/ranking.js';
+import { fillSocialNames } from './social/names.js';
 import { participationStatus } from './social/policy.js';
 import { pippiActivityStatus } from './activity.js';
 import { readPippiSelf, selfScopeVisible } from './social/self.js';
@@ -15,7 +16,19 @@ const byTime = (a:any,b:any) => String(b.createdAt).localeCompare(String(a.creat
 const matches = (q:string,...values:any[]) => !q || values.some(v=>String(v||'').toLowerCase().includes(q));
 const clean = (s:unknown) => String(s||'').trim().toLowerCase();
 
-export function buildPippiOverview(db:any, options:Record<string,any>={}) {
+export async function loadPippiOverview(db: any, options: Record<string, any> = {}) {
+  const groups = db.groups || [];
+  const group = groups.find(g => String(g.groupId) === String(options.groupId)) || groups[0];
+  if (!group) return buildPippiOverview(db, options);
+  const scope = 'group:' + group.groupId;
+  const names = socialMemberNames(db, scope);
+  const ids = Object.keys(db.socialV2?.people || {}).filter(id => readSocialView(db, scope, id));
+  ids.push(String(db.settings.ownerQq || ''));
+  await fillSocialNames(db, scope, ids, names);
+  return buildPippiOverview(db, options, names);
+}
+
+export function buildPippiOverview(db:any, options:Record<string,any>={}, resolved?: Map<string, string>) {
   const settings=db.settings, state=db.socialV2||{}, self=readPippiSelf(db);
   const groups=(db.groups||[]).map(g=>({groupId:String(g.groupId),name:g.name||String(g.groupId),enabled:g.enabled,mode:g.mode}));
   const group=groups.find(g=>g.groupId===String(options.groupId))||groups[0];
@@ -25,9 +38,9 @@ export function buildPippiOverview(db:any, options:Record<string,any>={}) {
   const room=(row:any)=>row.scope===scope;
   const event={type:'group',groupId,userId};
   const rows=(db.messages||[]).filter(m=>m.accountId===account&&messageInConversation(m,event,account));
-  const names=socialMemberNames({...db,messages:rows},scope);
+  const names=resolved || socialMemberNames({...db,messages:rows},scope);
   const presence=presenceSnapshot(db,groupId), observed=presence.groups[groupId]||null;
-  const ranking=readAffinityRanking({...db,messages:rows},scope,200);
+  const ranking=readAffinityRanking(db,scope,200,names);
   const changes=(state.transitions||[]).filter(room).reverse();
   const decisions=(state.decisions||[]).filter(room).reverse();
   const known=new Set<string>([...names.keys(),...ranking.entries.map(p=>p.userId),...Object.values<any>(state.views||{}).filter(room).map(v=>v.userId)]);

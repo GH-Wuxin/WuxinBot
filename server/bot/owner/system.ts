@@ -18,7 +18,7 @@ import {
   updateProviderSettings,
 } from '../../modelConfig.js';
 import { sendForwardText } from '../reply.js';
-import { abortReplyProcess, listReplyProcesses } from '../replyProcesses.js';
+import { abortReplyProcess, currentReplyProcess, listReplyProcesses } from '../replyProcesses.js';
 import { playerAnalysisQueueDepth } from '../../bots/playerAnalysisQueue.js';
 import { listProviderModels } from '../../modelDirectory.js';
 import { localBotStatus } from '../../api/osuRoutes.js';
@@ -49,7 +49,8 @@ export async function ownerPauseHandler(ctx: OwnerHandlerContext): Promise<Owner
 export async function ownerRefreshHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
   const state = getRecalcProgress();
   if (state.running) {
-    const reply = `正在重算中：${state.done}/${state.total}（${state.label}）`;
+    const label = ctx.event.type === 'private' ? '（' + state.label + '）' : '';
+    const reply = `正在重算中：${state.done}/${state.total}${label}`;
     if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
     return { replied: Boolean(ctx.sendMessage), reason: reply };
   }
@@ -146,7 +147,8 @@ export async function ownerRecalcHandler(ctx: OwnerHandlerContext): Promise<Owne
   }
   const pct = state.total > 0 ? Math.round((state.done / state.total) * 100) : 0;
   const bar = '█'.repeat(pct / 10) + '░'.repeat(10 - pct / 10);
-  const reply = `${state.label}\n[${bar}] ${pct}%\n${state.done}/${state.total} 已完成`;
+  const label = ctx.event.type === 'private' ? state.label : '全局画像重算';
+  const reply = `${label}\n[${bar}] ${pct}%\n${state.done}/${state.total} 已完成`;
   if (ctx.sendMessage) await ctx.sendMessage(ctx.event, reply);
   return { replied: Boolean(ctx.sendMessage), reason: reply };
 }
@@ -164,13 +166,22 @@ async function respond(ctx: OwnerHandlerContext, text: string, status: OwnerComm
 
 export async function ownerModelHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
   const db = readDb();
-  if (!isSystemOwner(db, ctx.event) || ctx.event.type !== 'private')
-    return respond(ctx, '仅所有者私聊可用。', 'denied');
+  if (!isSystemOwner(db, ctx.event)) return respond(ctx, '只有所有者可以使用这个指令。', 'denied');
   const arg = ctx.parts[2] || '';
   if (!arg || ctx.subCommand === 'show')
     return respond(ctx, activeProviderLabel(db.settings) + ' · ' + activeModelName(db.settings));
   const result = await listProviderModels(db);
   const models = result.models.map((m) => m.id).filter((id) => id && !id.includes('['));
+  const previous = db.settings;
+  const latest = readDb();
+  if (
+    !isSystemOwner(latest, ctx.event) ||
+    latest.settings.selfQq !== previous.selfQq ||
+    latest.settings.llmProvider !== previous.llmProvider ||
+    latest.settings.apiBaseUrl !== previous.apiBaseUrl ||
+    activeModelName(latest.settings) !== activeModelName(previous)
+  )
+    return respond(ctx, '查询期间配置已变化，请重新选择。', 'denied');
   if (!models.length)
     return respond(ctx, '暂时读不到当前接口的模型列表。保留原设置，可在 Desktop 检查接口。', 'error');
   if (ctx.subCommand === 'list') {
@@ -178,15 +189,6 @@ export async function ownerModelHandler(ctx: OwnerHandlerContext): Promise<Owner
     return { replied: !!ctx.sendMessage, reason: '显示当前接口模型列表' };
   }
   if (!models.includes(arg)) return respond(ctx, '列表里没有这个模型，请用 /w model list 查看。', 'invalid');
-  const previous = db.settings;
-  const latest = readDb();
-  if (
-    !isSystemOwner(latest, ctx.event) ||
-    latest.settings.llmProvider !== previous.llmProvider ||
-    latest.settings.apiBaseUrl !== previous.apiBaseUrl ||
-    activeModelName(latest.settings) !== activeModelName(previous)
-  )
-    return respond(ctx, '查询期间配置已变化，请重新选择。', 'denied');
   updateDb((draft) => {
     draft.settings =
       draft.settings.llmProvider === 'codex-app-server'
@@ -211,8 +213,7 @@ function audit(db: any, ctx: OwnerHandlerContext, action: string, detail: string
 
 export async function ownerRemoteHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
   const db = readDb();
-  if (!isSystemOwner(db, ctx.event) || ctx.event.type !== 'private')
-    return respond(ctx, '仅所有者私聊可用。', 'denied');
+  if (!isSystemOwner(db, ctx.event)) return respond(ctx, '只有所有者可以使用这个指令。', 'denied');
   if (ctx.command === '/llm') {
     if (ctx.parts.length !== 3 || !['on', 'off'].includes(ctx.subCommand))
       return respond(ctx, '用法：/w llm on|off', 'invalid');
@@ -222,19 +223,21 @@ export async function ownerRemoteHandler(ctx: OwnerHandlerContext): Promise<Owne
     });
     return respond(ctx, ctx.subCommand === 'on' ? '全局 LLM 已开启。' : '全局 LLM 已关闭，独立指令保持可用。');
   }
-  const jobs = listReplyProcesses().filter((job) => !job.aborted && job.messageId !== ctx.event.messageId);
+  const currentId = currentReplyProcess()?.id;
+  const jobs = listReplyProcesses().filter((job) => !job.aborted && job.id !== currentId);
   if (ctx.command === '/tasks') {
-    const rows = jobs.map((j) =>
-      [
-        j.id,
-        j.groupId === 'private' ? '私聊' : db.groups.find((g) => String(g.groupId) === j.groupId)?.name || '群聊',
-        j.nickname || '成员',
-        j.stage,
-        Math.floor(j.elapsedMs / 1000) + 's',
-      ]
-        .join(' · ')
-        .replaceAll('[', '［')
-    );
+    const rows = jobs.map((job) => {
+      const elapsed = Math.floor(job.elapsedMs / 1000) + 's';
+      const inGroup = ctx.event.type === 'group';
+      if (inGroup && job.groupId !== String(ctx.event.groupId))
+        return [job.id, '其他会话', elapsed].join(' · ');
+      const room = inGroup
+        ? '本群'
+        : job.groupId === 'private'
+          ? '私聊'
+          : db.groups.find((g) => String(g.groupId) === job.groupId)?.name || '群聊';
+      return [job.id, room, job.nickname || '成员', job.stage, elapsed].join(' · ').replaceAll('[', '［');
+    });
     const text = [
       '玩家分析队列 ' + playerAnalysisQueueDepth(),
       ...(rows.length ? rows : ['暂无进行中的回复']),

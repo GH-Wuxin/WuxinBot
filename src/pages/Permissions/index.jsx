@@ -16,7 +16,7 @@ for (const command of OWNER_COMMANDS) {
     (command.aliases.length ? '（' + command.aliases.join(' / ') + '）' : '') +
     ' · ' +
     command.description +
-    (command.scope === 'private' ? '（仅私聊）' : '') +
+    (command.scope === 'global' ? '（群聊和私聊均可）' : '') +
     (command.level ? '（Lv.' + command.level + '）' : '');
   commandLabels[key] = [commandLabels[key], label].filter(Boolean).join(' / ');
 }

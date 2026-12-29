@@ -8,7 +8,8 @@ import {
   updateOwnerDirective,
 } from '../social/state.js';
 import type { OwnerHandlerContext } from './types.js';
-import { readAffinityRanking } from '../social/ranking.js';
+import { loadAffinityRanking } from '../social/ranking.js';
+import { sendOwnerReport } from './privateReply.js';
 
 async function respond(ctx: OwnerHandlerContext, text: string, status: 'ok' | 'denied' | 'invalid' = 'ok') {
   if (ctx.sendMessage) await ctx.sendMessage(ctx.event, text);
@@ -90,8 +91,11 @@ export async function ownerAffinityRankHandler(ctx: OwnerHandlerContext) {
     );
   }
   const global = ['全局', 'global'].includes(arg) || ctx.event.type === 'private';
-  if (global && ctx.event.type === 'group') return respond(ctx, '全局好感榜仅限所有者私聊查看。', 'denied');
-  const ranking = readAffinityRanking(db, global ? null : socialScope(ctx.event));
+  const { ranking } = await loadAffinityRanking(db, global ? null : socialScope(ctx.event));
+  const live = readDb();
+  if (!isSystemOwner(live, ctx.event) || live.settings.selfQq !== db.settings.selfQq ||
+      (ctx.event.type === 'group' && !live.groups.some(g => g.enabled && String(g.groupId) === String(ctx.event.groupId))))
+    return { replied: false, reason: '会话已变化', status: 'ignored' as const };
   const plainName = (value: string) =>
     value
       .replace(/\s+/g, ' ')
@@ -99,21 +103,22 @@ export async function ownerAffinityRankHandler(ctx: OwnerHandlerContext) {
       .replaceAll('&', '&amp;')
       .replaceAll('[', '&#91;')
       .replaceAll(']', '&#93;');
-  return respond(
-    ctx,
-    [
-      `Pippi 好感榜 · ${global ? '全局' : '本群'}（${ranking.total} 人）`,
-      ranking.owner && global ? `Owner ${ranking.owner.userId}：特殊 · 不参与数值排名` : '',
-      ...ranking.entries.map(
-        (p) =>
-          `${p.rank}. ${!global && p.nickname === p.userId ? '群友' : plainName(p.nickname)}${global && p.nickname !== p.userId ? ` (${p.userId})` : ''} · ${p.score.toFixed(1)}`
-      ),
-      !ranking.total ? '暂无普通成员的好感记录。' : '同分并列；只统计已有关系记录的成员。',
-      ranking.total > ranking.entries.length
-        ? `显示前 ${ranking.entries.length} 人，更多成员可在控制台查看。`
-        : '',
-    ]
-      .filter(Boolean)
-      .join('\n')
-  );
+  const text = [
+    `Pippi 好感榜 · ${global ? '全局' : '本群'}（${ranking.total} 人）`,
+    ranking.owner && global
+      ? 'Owner ' + (ranking.owner.nickname === 'Owner' ? ranking.owner.userId
+        : plainName(ranking.owner.nickname) + ' (' + ranking.owner.userId + ')') + '：特殊 · 不参与数值排名'
+      : '',
+    ...ranking.entries.map(
+      (p) =>
+        `${p.rank}. ${!global && p.nickname === p.userId ? '群友' : plainName(p.nickname)}${global && p.nickname !== p.userId ? ` (${p.userId})` : ''} · ${p.score.toFixed(1)}`
+    ),
+    !ranking.total ? '暂无普通成员的好感记录。' : '同分并列；只统计已有关系记录的成员。',
+    ranking.total > ranking.entries.length
+      ? `显示前 ${ranking.entries.length} 人，更多成员可在控制台查看。`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  return global ? sendOwnerReport(ctx, '全局好感榜', text) : respond(ctx, text);
 }

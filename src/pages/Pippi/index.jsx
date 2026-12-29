@@ -46,14 +46,15 @@ function Relationships({s,choose,go,mutate}){
     <Panel title="本群成员" action={<small>{people.length} 人</small>}>
       <input aria-label="查找成员" placeholder="昵称或 QQ" value={q} onChange={e=>set(e.target.value)}/>
       <div className="pc-list">{people.map(item=><button type="button" key={item.userId} className="pc-item" aria-pressed={item.userId===p?.userId} onClick={()=>choose(item.userId)}>
-        <div className="pc-between"><strong>{item.nickname}</strong><Tag tone={item.owner?'accent':''}>{score(item)}</Tag></div><small>{item.userId}</small>
+        <div className="pc-between"><strong>{item.nickname||item.userId}</strong><Tag tone={item.owner?'accent':''}>{score(item)}</Tag></div>
+        {item.nickname&&item.nickname!==item.userId&&<small>{item.userId}</small>}
       </button>)}</div>
       {!people.length&&<Empty>没有找到成员。</Empty>}
     </Panel>
     {!p?<Panel title="相处记录"><Empty>选择一位成员，查看本群记忆和关系变化。好感与熟悉程度在同一机器人账号下共享。</Empty></Panel>:
     <div className="pc-stack">
       <Panel title={p.nickname} action={<Tag>{score(p)}</Tag>}>
-        <small>QQ {p.userId} · 熟悉程度 {p.familiarity==null?'暂无记录':Number(p.familiarity).toFixed(1)} · {time(p.view?.lastEvaluatedAt)}</small>
+        <small>{p.nickname&&p.nickname!==p.userId&&'QQ '+p.userId+' · '}熟悉程度 {p.familiarity==null?'暂无记录':Number(p.familiarity).toFixed(1)} · {time(p.view?.lastEvaluatedAt)}</small>
         <h3>相处印象</h3><p>{p.view?.summary||p.impression||'还没有形成本群印象。'}</p>
         {p.view?.summary&&p.impression&&<p className="pc-note">群聊观察 · {p.impression}</p>}
         {p.view?.mood?.reason&&<p>{p.view.mood.label} · {p.view.mood.reason}</p>}

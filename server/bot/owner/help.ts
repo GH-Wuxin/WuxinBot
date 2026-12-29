@@ -27,7 +27,7 @@ function details(m: OwnerCommandMeta) {
     m.aliases.length ? '兼容写法 · ' + m.aliases.map((a) => '/w ' + a).join('、') : '',
     m.example,
     m.level ? '个人等级 · Lv.' + m.level : '',
-    m.scope === 'private' ? '仅所有者私聊使用' : '',
+    m.scope === 'global' ? '全局管理 · 所有者可在群聊或私聊使用' : '',
   ]
     .filter(Boolean)
     .join('\n');

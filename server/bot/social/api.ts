@@ -1,7 +1,7 @@
 import type { Express } from 'express';
 import { readDb, updateDb } from '../../store.js';
 import { activeOwnerDirectives, correctSocialPreferences, readSocialPerson, readSocialView, revertSocialTransition } from './state.js';
-import { readAffinityRanking, socialMemberNames } from './ranking.js';
+import { loadAffinityRanking } from './ranking.js';
 import { participationStatus } from './policy.js';
 import { correctSelfExperience, finishSelfFocus, readPippiSelf, selfScopeVisible } from './self.js';
 import { pippiActivityStatus } from '../activity.js';
@@ -35,15 +35,22 @@ export function mountSocialApi(app: Express) {
     try { updateDb(db => finishSelfFocus(db, String(req.params.id), req.body.revision)); res.json({ ok: true }); }
     catch (error) { res.status(409).json({ ok: false, error: error.message }); }
   });
-  app.get('/api/social', (req, res) => {
+  app.get('/api/social', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
     const db = readDb(), scope = String(req.query.scope || '');
     if (!validScope(scope)) return res.status(400).json({ ok: false, error: '请选择一个会话' });
     const rankScope = String(req.query.rankScope || 'conversation');
     if (!['conversation', 'global'].includes(rankScope)) return res.status(400).json({ ok: false, error: '排名范围不正确' });
     const selected = String(req.query.userId || ''), query = String(req.query.q || '').slice(0, 80).toLowerCase();
     const state = db.socialV2;
-    const ids = [...new Set([String(db.settings.ownerQq || ''), ...Object.keys(state.people)])].filter(Boolean);
-    const names = socialMemberNames(db, scope);
+    const owner = String(db.settings.ownerQq || '');
+    const ids = [...new Set([owner, ...Object.keys(state.people)])].filter(id =>
+      id && (id === owner || rankScope === 'global' || readSocialView(db, scope, id)));
+    const visible = ids.slice(0, 200);
+    if (ids.includes(selected)) visible.push(selected);
+    const { ranking, names } = await loadAffinityRanking(db, rankScope === 'global' ? null : scope, 200, visible);
+    if (readDb().settings.selfQq !== db.settings.selfQq)
+      return res.status(409).json({ ok: false, error: '机器人账号已变化，请刷新。' });
     const people = ids.map((userId) => {
       return { ...readSocialPerson(db, userId), nickname: names.get(userId) || userId,
         view: readSocialView(db, scope, userId) };
@@ -61,7 +68,7 @@ export function mountSocialApi(app: Express) {
         lastReplyAt: ambient.filter((d) => d.stage === 'delivery' && d.action !== 'pass').at(-1)?.createdAt || null,
         reasons: Object.entries(recent.reduce((out, d) => { const key = d.stage === 'guard' ? d.reason : `${d.stage}:${d.action}`;
           out[key] = (out[key] || 0) + 1; return out; }, {} as Record<string, number>)).map(([reason, count]) => ({ reason, count })) },
-      ranking: readAffinityRanking(db, rankScope === 'global' ? null : scope, 200),
+      ranking,
       transitions: state.transitions.filter((t) => t.scope === scope && (!selected || t.userId === selected)).slice(-60).reverse(),
       feedback: state.feedback.filter((f) => decisions.some((d) => d.id === f.decisionId)),
       directives: activeOwnerDirectives(db, scope),

@@ -26,7 +26,7 @@ let data = { ok: true, people, directives: [], transitions: [], feedback: [], us
   { id: 'd1', userId: '10003', action: 'reply', reason: '“为什么”接着上一句解释，明确在问 Pippi。', evidenceIds: ['m12', 'm13'], durationMs: 1210, totalTokens: 900, stage: 'assessment', createdAt: at },
   { id: 'd2', userId: '10004', action: 'pass', reason: '对话在两位群友之间，已经得到充分回答。', evidenceIds: ['m11'], durationMs: 805, totalTokens: 820, stage: 'assessment', createdAt: at },
 ] };
-const dist = path.resolve('dist');
+const dist = path.resolve(process.env.WUXIN_TEST_DIST || 'dist');
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   if (url.pathname.startsWith('/api/')) {
@@ -36,9 +36,11 @@ const server = http.createServer(async (req, res) => {
     let result = { ok: true };
     if (url.pathname === '/api/state/revision') result = { ok: true, revision: 'fixture-1' };
     if (url.pathname === '/api/state') result = { ok: true, revision: 'fixture-1', db, oneBot: { connected: false } };
+    if (url.pathname === '/api/social/self') result = { ok: true, self: { focus: [] }, experiences: [], total: 0 };
     if (url.pathname === '/api/social') result = { ...data, ranking: { total: url.searchParams.get('rankScope') === 'global' ? 2 : 1,
-      owner: { userId: '10001', label: '特殊' }, entries: people.slice(1, url.searchParams.get('rankScope') === 'global' ? 3 : 2)
-        .map((p, i) => ({ userId: p.userId, nickname: p.nickname, score: p.affinity.score, rank: i + 1 })) } };
+      owner: { userId: '10001', nickname: '测试所有者', label: '特殊' }, entries: people.slice(1, url.searchParams.get('rankScope') === 'global' ? 3 : 2)
+        .map((p, i) => ({ userId: p.userId, nickname: i ? p.userId : url.searchParams.get('rankScope') === 'global' ? p.nickname : '甲的群名片',
+          score: p.affinity.score, rank: i + 1 })) } };
     if (url.pathname === '/api/social/feedback') data = { ...data, feedback: [{ ...body, id: 'f1' }] };
     if (url.pathname === '/api/social/preferences') people.find((p) => p.userId === body.userId).view.preferredNames = body.preferredNames;
     res.end(JSON.stringify(result)); return;
@@ -52,15 +54,21 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const browser = await chromium.launch({ executablePath, headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
-  const errors = []; page.on('pageerror', (error) => errors.push(error.message));
+  page.setDefaultTimeout(7500);
+  const errors = []; page.on('pageerror', (error) => { errors.push(error.message); console.error(error.message); });
+  await page.route('**/*', route => new URL(route.request().url()).hostname === '127.0.0.1'
+    ? route.continue() : route.abort());
   await page.goto(`http://127.0.0.1:${server.address().port}`, { waitUntil: 'networkidle' });
-  await page.locator('[data-page="__more"]').click();
   await page.locator('[data-page="social"]').click();
   await page.locator('.social-ranking-row').first().waitFor();
   assert.equal(await page.locator('.social-ranking-row').count(), 1);
+  assert.match(await page.locator('.social-ranking-row').first().innerText(), /甲的群名片/);
+  assert.match(await page.locator('.social-ranking-owner').innerText(), /测试所有者/);
   await page.getByLabel('排名范围').selectOption('global');
   await page.locator('.social-ranking-row').nth(1).waitFor();
   assert.equal(await page.locator('.social-ranking-row').count(), 2);
+  assert.doesNotMatch(await page.locator('.social-ranking-list').innerText(), /甲的群名片/);
+  assert.equal((await page.locator('.social-ranking-row').nth(1).innerText()).split('10004').length, 2);
   await page.locator('.social-ranking-row').filter({ hasText: '小甲' }).click();
   await page.getByText('刚刚分享了练习顺利的消息').waitFor();
   fs.mkdirSync(path.dirname(output), { recursive: true }); await page.screenshot({ path: output, fullPage: true });

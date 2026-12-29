@@ -12,6 +12,9 @@ const inputs = [];
 try {
   const { readDb, updateDb, ensureStore } = await import('../server/store.ts');
   const { processIncoming, oneBotToInternal } = await import('../server/bot.ts');
+  const { prepareOneBotDelivery } = await import('../server/onebot.ts');
+  const { waitForBackgroundTasks } = await import('../server/backgroundTasks.ts');
+  const { startRecalc, finishRecalc, tickRecalc } = await import('../server/health.ts');
   const { handleOwnerCommand } = await import('../server/bot/ownerCommands.ts');
   const { availableCommands } = await import('../server/bot/owner/help.ts');
   const { publicReason, selectSummary } = await import('../server/bot/owner/conversation.ts');
@@ -46,13 +49,16 @@ try {
     admin = { senderRole: 'admin' };
   const call = async (text, opts = {}) => {
     const sent = [];
+    const deliveries = [];
     const event = incoming(text, opts);
-    const result = await processIncoming(event, async (_, msg) => {
+    const result = await processIncoming(event, async (target, msg, options) => {
       sent.push(msg);
+      deliveries.push(prepareOneBotDelivery(target, msg, options));
       return { outcome: 'confirmed_success', messageId: 'response-' + seq };
     });
     return {
       sent,
+      deliveries,
       result,
       event,
       status: readDb().commandLogs.findLast((x) => x.messageId === event.messageId)?.status,
@@ -122,7 +128,7 @@ try {
       cooldownSec: 0,
       maxPerHour: 20,
     }));
-    db.users = [];
+    db.users = [{ groupId, userId: '70004', commandRoleId: 'owner', allowCommands: true }];
     db.messages = [];
     db.decisions = [];
     db.commandLogs = [];
@@ -132,14 +138,12 @@ try {
   });
   for (const e of OWNER_COMMANDS) {
     assert.ok(OWNER_HANDLER_REGISTRY[e.execution.handlerKey], e.id);
-    const head =
-      e.id === 'summarizeLarge'
-        ? 'summarize 100'
-        : e.id === 'modelSet'
-          ? 'model next'
-          : e.id === 'groupProfileEdit'
-            ? 'group profile update'
-            : e.path;
+    const head = {
+      summarizeLarge: 'summarize 100',
+      modelSet: 'model next',
+      whyRequest: 'why qq:12345:67890',
+      groupProfileEdit: 'group profile update',
+    }[e.id] || e.path;
     assert.equal(matchOwnerCommand(['/w', ...head.split(' ')])?.id, e.id, e.path);
   }
   const permissions = normalizeCommandPermissions(
@@ -148,22 +152,30 @@ try {
   );
   assert.equal(permissions.modelSet, 'owner');
   assert.equal(permissions.info, 'guest');
-  for (const who of [{}, admin, own]) {
+  for (const who of [{}, admin, { senderRole: 'owner' }, { userId: '70004' }, { ...own, accountId: 'wrong' }]) {
     for (const cmd of [
       'model next',
       'model list',
-      'sysfacts on',
-      'prompt set public',
-      'thinking off',
-      'preset sleep',
       'refresh',
       'recalc',
       'llm off',
       'tasks',
       'stop rp-any',
+      'health',
+      'osu clear cache',
+      'osu clear cooldown 11',
+      'osu clear recommend 11',
+      '好感榜 全局',
     ]) {
       const x = await call('/w ' + cmd, who);
-      assert.ok(['denied', 'invalid'].includes(x.status), cmd + ' ' + x.status);
+      assert.equal(x.status, 'denied', cmd);
+      assert.ok(!x.sent.join('').includes('PRIVATE_DRAFT'));
+    }
+  }
+  for (const who of [{}, admin, own]) {
+    for (const cmd of ['sysfacts on', 'prompt set public', 'thinking off', 'preset sleep']) {
+      const x = await call('/w ' + cmd, who);
+      assert.equal(x.status, 'invalid', cmd);
       assert.ok(!x.sent.join('').includes('PRIVATE_DRAFT'));
     }
   }
@@ -181,11 +193,55 @@ try {
   assert.equal((await call('/w model invalid', priv)).status, 'invalid');
   assert.equal((await call('/w model next', priv)).status, 'ok');
   assert.equal(readDb().settings.model, 'next');
-  await call('/w llm off', priv);
+  const listModels = await call('/wuxin MODEL LIST', own);
+  assert.equal(listModels.status, 'ok');
+  assert.equal(listModels.deliveries[0].endpoint, '/send_group_forward_msg');
+  assert.match(JSON.stringify(listModels.deliveries[0].body), /fixture/);
+  assert.equal((await call('/w model fixture', own)).status, 'ok');
+  assert.equal(readDb().settings.model, 'fixture');
+  assert.match((await call('/w model show', own)).sent[0], /fixture/);
+  assert.equal((await call('/w llm off', own)).status, 'ok');
   assert.equal(readDb().settings.llmEnabled, false);
   assert.equal((await call('/w summarize 10')).status, 'denied');
-  assert.equal((await call('/w ping')).status, 'ok');
+  const ping = await call('/w ping');
+  assert.equal(ping.status, 'ok');
+  const why = '/w why qq:' + groupId + ':' + ping.event.messageId;
+  const diag = await call(why, own);
+  assert.equal(diag.status, 'ok');
+  assert.deepEqual(diag.deliveries.map(d => d.endpoint), ['/send_private_forward_msg', '/send_group_msg']);
+  assert.equal(diag.deliveries[0].body.user_id, Number(owner));
+  assert.deepEqual(diag.deliveries[0].facts.addressedTo, [owner]);
+  assert.match(JSON.stringify(diag.deliveries[0].body), /completed/);
+  assert.doesNotMatch(JSON.stringify(diag.deliveries[1].body), /completed|SEND/);
+  const deniedTrace = await call(why, admin);
+  assert.equal(deniedTrace.status, 'denied');
+  assert.ok(deniedTrace.deliveries.every(d => d.endpoint === '/send_group_msg'));
+  assert.equal((await call('/w health', own)).status, 'ok');
   await call('/w llm on', priv);
+  assert.equal(readDb().settings.llmEnabled, true);
+  assert.equal((await call('/w refresh', own)).status, 'ok');
+  await waitForBackgroundTasks();
+  startRecalc(4, 'PRIVATE_RECALC_LABEL');
+  tickRecalc();
+  for (const cmd of ['refresh', 'recalc']) {
+    const progress = await call('/w ' + cmd, own);
+    assert.equal(progress.status, 'ok');
+    assert.match(progress.sent[0], /1\/4/);
+    assert.doesNotMatch(progress.sent[0], /PRIVATE_RECALC_LABEL/);
+  }
+  finishRecalc('done');
+  updateDb((db) => {
+    db.osuTypeAnalyses = [{ osuUserId: 11 }];
+    db.osuRecommendations = [{ osuUserId: 11 }, { osuUserId: 22 }];
+    db.osuRecommendCooldowns = { 11: Date.now(), 22: Date.now() };
+  });
+  assert.equal((await call('/w osu clear cooldown 11', own)).status, 'ok');
+  assert.deepEqual(Object.keys(readDb().osuRecommendCooldowns), ['22']);
+  assert.equal(readDb().osuRecommendations.length, 2);
+  assert.equal((await call('/w osu clear recommend 22', own)).status, 'ok');
+  assert.deepEqual(readDb().osuRecommendations.map(r => r.osuUserId), [11]);
+  assert.equal((await call('/w osu clear cache', own)).status, 'ok');
+  assert.deepEqual(readDb().osuTypeAnalyses, []);
   assert.equal((await call('/w draw on', admin)).status, 'denied');
   await call('/w draw on', own);
   assert.deepEqual(
@@ -194,19 +250,29 @@ try {
   );
   await call('/w image off', own);
   const release = Promise.withResolvers();
-  const running = ['x', 'y'].map((id) =>
-    runReplyProcess({ userId: member, groupId, messageId: id }, () => release.promise)
-  );
+  const running = [
+    { groupId, nickname: 'LOCAL', messageId: 'x' },
+    { groupId: '81002', nickname: 'OTHER_ROOM', messageId: 'fixture-' + (seq + 1) },
+    { groupId: 'private', nickname: 'PRIVATE_NAME', messageId: 'z' },
+  ].map(meta => runReplyProcess({ userId: member, ...meta }, () => release.promise));
   const active = listReplyProcesses();
-  assert.equal(active.length, 2);
-  await call('/w stop ' + active[1].id, priv);
+  assert.equal(active.length, 3);
+  const tasks = await call('/w tasks', own);
+  const jobList = tasks.deliveries[0].body.messages.map(node => node.data.content).join('\n');
+  assert.match(jobList, /LOCAL/);
+  assert.doesNotMatch(jobList, /OTHER_ROOM|PRIVATE_NAME|模拟群/);
+  assert.equal(jobList.split('rp-').length - 1, 3);
+  for (const job of active) assert.ok(jobList.includes(job.id));
+  assert.match(JSON.stringify((await call('/w tasks', priv)).deliveries[0].body), /PRIVATE_NAME/);
+  assert.equal((await call('/w stop ' + active[1].id, admin)).status, 'denied');
+  assert.equal((await call('/w stop ' + active[1].id, own)).status, 'ok');
   assert.deepEqual(
     listReplyProcesses().map((x) => x.aborted),
-    [false, true]
+    [false, true, false]
   );
   release.resolve();
   await Promise.all(running);
-  console.log('PASS role floors, retired commands, private model list, global LLM, group settings and stop-by-ID');
+  console.log('PASS owner controls in groups, private diagnostics, task isolation, stop-by-ID and role checks');
   const db = readDb(),
     event = incoming('/w help');
   const list = availableCommands({ event, commandDb: db, permissions: { isAdmin: false } });
@@ -247,6 +313,17 @@ try {
   assert.equal(menu.length, 1);
   assert.deepEqual(menu, (await call('/w osu help')).sent);
   assert.equal((await call('/w me')).sent.length, 0);
+  assert.equal((await call('/w llm off', admin)).sent.length, 0);
+  assert.equal(readDb().settings.llmEnabled, true);
+  assert.equal((await call('/w llm off', own)).status, 'ok');
+  assert.equal(readDb().settings.llmEnabled, false);
+  assert.equal((await call('/w llm on', own)).status, 'ok');
+  assert.equal((await call(why, own)).status, 'ok');
+  assert.equal((await call('/w why', own)).sent.length, 0);
+  assert.equal((await call('/w 好感排名 global', own)).deliveries[0].endpoint, '/send_private_msg');
+  assert.equal((await call('/w 好感榜', own)).sent.length, 0);
+  assert.equal(readDb().groups[0].mode, 'osu');
+  assert.equal((await call('/w ping', own)).sent.length, 0);
   updateDb((db) => {
     db.groups[0].mode = 'mention';
     db.settings.commandPermissions.lv = 'admin';

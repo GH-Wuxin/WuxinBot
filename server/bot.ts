@@ -9,6 +9,7 @@ import { sourceSender, sourceDetails, messageTrigger, type SourceStep } from './
 import { socialCoordinator } from './bot/social/coordinator.js';
 import { chatAdmissionReason, replyLimitReason, conversationContext } from './bot/social/policy.js';
 import { isSystemOwner } from './bot/social/state.js';
+import { senderNameFields } from './bot/social/names.js';
 import { assessSocialTurn, assessSocialParticipation, revalidateSocialReply, socialDeliveryGuard, socialEntryAllowed, socialTurnTimeline, waitForSocialContinuation, recordSocialDecision, prepareCombinedSocialTurn, applyCombinedSocialTurn } from './bot/social/runtime.js';
 import { captureSocialReflection, queueSocialReflection } from './bot/social/reflection.js';
 import { generatePippiNotice, sendOptionalNotice } from './bot/notice.js';
@@ -251,7 +252,8 @@ async function processIncomingInner(event, sendMessage = undefined) {
     traceEvent('ROUTER','sandbox_command_skipped',{status:'skipped'});
     return {replied:false,reason:'识别到指令。沙盒只预览聊天，不执行管理指令或外部 Bot 指令。'};
   }
-  const isPrivateOwner = event.type === 'private' && settings.ownerQq && String(event.userId) === String(settings.ownerQq);
+  const owner = isSystemOwner(db, event);
+  const isPrivateOwner = event.type === 'private' && owner;
   if (isPrivateOwner && event.text.startsWith('/')) {
     // Bare slash commands that belong to the LazyBot shortcut table are routed
     // below; Wuxin's own `/help` and owner commands keep their existing behavior.
@@ -264,7 +266,7 @@ async function processIncomingInner(event, sendMessage = undefined) {
     }
   }
 
-  const isGroupOwner = event.type === 'group' && settings.ownerQq && String(event.userId) === String(settings.ownerQq);
+  const isGroupOwner = event.type === 'group' && owner;
   const groupUserPolicy = getUserPolicy(db, event.groupId, event.userId);
   const adminRoleLevel = commandRoleLevel(db, 'admin');
   const groupCommandRoleLevel = commandRoleLevel(db, userCommandRoleId(db, groupUserPolicy, { isOwner: isGroupOwner, isAdmin: false }));
@@ -298,7 +300,7 @@ async function processIncomingInner(event, sendMessage = undefined) {
     }
   }
 
-  if (event.type === 'group' && group?.mode === 'osu' && !allowedByOsuCommandOnlyMode(event, detectedQuickMatch)) {
+  if (event.type === 'group' && group?.mode === 'osu' && !allowedByOsuCommandOnlyMode(event, detectedQuickMatch, isGroupOwner)) {
     traceEvent('GATE', 'osu_command_only_ignored', {
       status: 'silent',
       reason: '本群为仅 osu! 指令模式',
@@ -437,6 +439,7 @@ async function processIncomingInner(event, sendMessage = undefined) {
         groupId: event.groupId,
         userId: event.userId,
         nickname: event.nickname,
+        ...senderNameFields(event, messageAccount(db, event)),
         content: event.text,
         media: event.images?.length ? { images: event.images } : undefined,
         mentions: mentionNames.size ? [...mentionNames.values()] : undefined,

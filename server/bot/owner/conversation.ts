@@ -11,6 +11,7 @@ import { activeModelName } from '../../modelConfig.js';
 import { completeChat } from '../llm.js';
 import { sanitizeReply, sendForwardText } from '../reply.js';
 import { commandAccess } from './access.js';
+import { sendOwnerReport } from './privateReply.js';
 import { OWNER_COMMANDS_BY_ID } from '../commands/owner.meta.js';
 import type { OwnerHandlerContext, OwnerCommandResult } from './types.js';
 
@@ -220,7 +221,7 @@ export function publicReason(db: any, event: any) {
 export async function ownerWhyHandler(ctx: OwnerHandlerContext): Promise<OwnerCommandResult> {
   const { event, sendMessage } = ctx;
   const db = readDb();
-  if (event.type === 'private' && isSystemOwner(db, event) && ctx.commandArgs) {
+  if (isSystemOwner(db, event) && ctx.commandArgs) {
     const trace = (listRequestTraces(160) as RequestTrace[]).find(
       (t) => t.id === ctx.commandArgs && t.accountId === db.settings.selfQq
     );
@@ -233,8 +234,9 @@ export async function ownerWhyHandler(ctx: OwnerHandlerContext): Promise<OwnerCo
             .map((e) => e.phase + ' · ' + safe(e.name)),
         ].join('\n')
       : '没有找到该请求。';
-    if (sendMessage) await sendForwardText(sendMessage, event, '请求诊断', text);
-    return { replied: !!sendMessage, reason: '查询请求诊断', status: trace ? 'ok' : 'invalid' };
+    if (trace) return sendOwnerReport(ctx, '请求诊断', text, true);
+    if (sendMessage) await sendMessage(event, text);
+    return { replied: !!sendMessage, reason: '查询请求诊断', status: 'invalid' };
   }
   const facts = publicReason(db, event);
   let answer = facts || '找不到对应记录。请引用本会话的一条消息。';

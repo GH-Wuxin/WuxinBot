@@ -41,11 +41,10 @@ export function commandAccess(db: any, event: any, entry: OwnerCommandMeta, who 
     return deny('机器人账号已变化。', 'disabled');
   if (entry.role === 'owner' && !owner) return deny('只有所有者可以使用这个指令。');
   if (event.type === 'private' && !owner) return deny('私聊仅对所有者开放。');
-  if (entry.scope !== 'any' && entry.scope !== event.type)
-    return deny(entry.scope === 'private' ? '这个指令仅限所有者私聊使用。' : '请在目标群使用。', 'disabled');
+  if (entry.scope === 'group' && event.type !== 'group') return deny('请在目标群使用。', 'disabled');
   if (event.type === 'group') {
     if (policy.policy === 'blocked' && !owner) return deny('当前无法使用群指令。');
-    if (group?.mode === 'osu' && !allowedInOsuMode(entry)) return deny('本群仅开放 osu! 指令。', 'disabled');
+    if (group?.mode === 'osu' && !allowedInOsuMode(entry, owner)) return deny('本群仅开放 osu! 指令。', 'disabled');
     if (!group?.enabled && entry.id !== 'groupAdd' && !['pause', 'resume'].includes(entry.id))
       return deny('本群尚未启用。', 'disabled');
   }

@@ -1,4 +1,5 @@
 import {commandAudience, commandAccess} from './owner/access.js';
+import {isSystemOwner} from './social/state.js';
 import {OWNER_COMMANDS_BY_ID} from './commands/owner.meta.js';
 import crypto from 'node:crypto';
 import { readDb } from '../store.js';
@@ -23,7 +24,7 @@ function safeText(value: unknown, limit = 320) {
     .replace(/(?:[A-Z]:[\\/]|file:\/\/|\/(?:home|root|etc|var)\/|Bearer\s+|\bsk-[A-Za-z0-9])[^\s，。；]*/gi, '[内部信息]').slice(0, limit);
 }
 function identity(db: any, event: any) {
-  const owner = Boolean(db.settings?.ownerQq && String(db.settings.ownerQq) === String(event.userId));
+  const owner = isSystemOwner(db, event);
   const user = (db.users || []).find((u: any) => String(u.groupId) === String(event.groupId) && String(u.userId) === String(event.userId)) || {};
   const group = (db.groups || []).find((g: any) => String(g.groupId) === String(event.groupId));
   const admin = owner || ['owner', 'admin'].includes(event.senderRole) || user.policy === 'admin' || user.allowCommands === true;
@@ -38,7 +39,7 @@ export function runtimeCapabilities(db: any, event: any): CapabilityView[] {
   const binding = db.osuBindings?.[String(event.userId)];
   const audience = commandAudience(db,event);
   const commands: CapabilityView[] = getAllCommandHelpEntries().filter(entry => entry.status === 'active' && entry.namespace!=='wuxin_osu'
-    && canViewCommand(entry.visibility, who.permissions)
+    && canViewCommand(entry.visibility, entry.namespace === 'wuxin' ? audience.permissions : who.permissions)
     && (entry.namespace==='wuxin' || canListCommand(entry.visibility, entry.discoverability, entry.permission, who.permissions))).map(entry => {
     if(entry.namespace==='wuxin'){
       const meta=OWNER_COMMANDS_BY_ID[entry.id];

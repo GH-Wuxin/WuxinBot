@@ -197,7 +197,7 @@ export function commandKnowledgeText(entry: CommandHelpEntry): string {
   ];
   if(entry.namespace==='wuxin'){
     const meta=OWNER_COMMANDS.find(m=>m.id===entry.id);
-    if(meta?.scope==='private')lines.push('【范围】仅限所有者私聊');
+    if(meta?.scope==='global')lines.push('【范围】全局管理，所有者可在群聊或私聊使用');
     if(meta?.scope==='group')lines.push('【范围】当前群');
     if(meta?.level)lines.push('【个人等级】Lv.'+meta.level);
     if(meta?.aliases.length)lines.push('【兼容写法】'+meta.aliases.map(a=>'/w '+a).join('、'));

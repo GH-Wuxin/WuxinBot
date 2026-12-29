@@ -30,7 +30,7 @@ import { getInboundAdmissionStats, stopInboundAdmission, waitForInboundTasks } f
 import { getLlmAdmissionStats, llmWorkAllowed, llmRequestSignal, LLM_DISABLED_MESSAGE } from './llmPolicy.js';
 import { getKbHealth } from './bot/knowledgeBase.js';
 import { presenceSnapshot } from './bot/presence.js';
-import { buildPippiOverview } from './bot/pippiOverview.js';
+import { loadPippiOverview } from './bot/pippiOverview.js';
 import { recoverInterruptedCommandLogs } from './bot/commands.js';
 import { getGroupProfile, updateGroupProfile, clearGroupProfile } from './bot/groupProfile.js';
 import { getRelationshipProfile, updateRelationshipProfile, clearRelationshipProfile, isSubstantiveRelationshipProfile } from './bot/relationshipProfile.js';
@@ -373,9 +373,13 @@ app.get('/api/pippi/observation-archive', (req, res) => {
   res.json({ok:true,total:records.length,record:consoleValue(record)});
 });
 
-app.get('/api/pippi/overview', (req, res) => {
+app.get('/api/pippi/overview', async (req, res) => {
   res.set('Cache-Control','no-store');
-  res.json(ok(buildPippiOverview(readDb(), req.query)));
+  const db = readDb();
+  const overview = await loadPippiOverview(db, req.query);
+  if (readDb().settings.selfQq !== db.settings.selfQq)
+    return res.status(409).json({ ok: false, error: '机器人账号已变化，请刷新。' });
+  res.json(ok(overview));
 });
 
 app.get('/api/state', (_req, res) => {

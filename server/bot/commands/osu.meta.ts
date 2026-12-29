@@ -116,7 +116,7 @@ export const OSU_CLEAR_ACTIONS_META = {
   cache: {
     id: 'clear.cache',
     syntax: '/w osu clear cache',
-    description: '仅所有者私聊清除共享 BP 类型分析缓存',
+    description: '清除共享 BP 类型分析缓存',
     permission: 'owner',
     visibility: 'owner',
     discoverability: 'direct_only',

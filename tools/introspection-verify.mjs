@@ -23,7 +23,14 @@ try{
  assert.equal(catalog.some(c=>c.permission==='仅 owner 可用'),false);
  const groupOwner=api.runtimeCapabilities(db,{...event,userId:'owner'});
  const privateOwner=api.runtimeCapabilities(db,{...event,userId:'owner',type:'private',groupId:'private'});
- assert.ok(privateOwner.length>groupOwner.length,'Owner private entries never enter group projection');
+ const otherRoles=['member','admin','owner'].map(senderRole=>api.runtimeCapabilities(db,{...event,senderRole}));
+ for (const id of ['modelShow','modelSet','llm','health','tasks','stop','recalc','refresh','osuClearCache',
+   'osuClearCooldown','osuClearRecommend','whyRequest','affinityRankGlobal']) {
+   const key='command.wuxin.pippi.'+id;
+   for (const view of [groupOwner,privateOwner]) assert.equal(view.find(c=>c.id===key)?.state,'command_only',id);
+   for (const view of otherRoles) assert.ok(!view.some(c=>c.id===key),id);
+ }
+ assert.ok(!api.runtimeCapabilities(db,{...event,userId:'owner',source:'pippi-activity'}).some(c=>c.id.endsWith('.modelSet')));
  assert.deepEqual(api.runtimeCapabilities(db,{...event,type:'private',groupId:'private'}),[]);
  assert.equal(api.inspectCapabilities(db,event,{groupId:'b'}).ok,false);
  const before=api.inspectCapabilities(db,event).version;
@@ -76,5 +83,5 @@ try{
  assert.ok(Date.now()-beforeWait>=70);assert.ok(Date.now()-beforeWait<4000,'must not wait for unrelated observations');
  assert.equal(JSON.parse(result.content).messages[0].summaryStatus,'ready');assert.equal(JSON.parse(result.content).messages[0].summary,'实际查询摘要');
  releaseOther();await Promise.all([pending,other]);
- console.log('PASS introspection: automatic registration, current group state, private Owner scope, secret/path projection, scoped messages, no side effects');
+ console.log('PASS introspection: automatic registration, group and private Owner commands, secret/path projection, scoped messages, no side effects');
 }finally{cleanupTestDir(directory);}

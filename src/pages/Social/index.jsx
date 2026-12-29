@@ -10,6 +10,11 @@ const stages = { assessment: '语义判断', wait: '等待后续', revalidation:
 const engagements = { direct: '明确提及', continuation: '对话延续', ambient: '主动加入' };
 const modes = { natural: '自然群友', light: '轻度参与', mention: '仅提及', silent: '静默', osu: '仅 osu! 指令', private: 'Owner 私聊' };
 const date = (value) => value ? new Date(value).toLocaleString('zh-CN') : '尚无记录';
+function MemberLabel({ person }) {
+  const name = person.nickname?.trim();
+  return <span><strong>{name || person.userId}</strong>
+    {name && name !== person.userId && <small>{person.userId}</small>}</span>;
+}
 const score = (person) => person?.affinity.kind === 'owner' ? '特殊' : `${Number(person?.affinity.score ?? 50).toFixed(1)}`;
 
 export function SocialPage({ db, initial = {}, saveSettings, refreshState }) {
@@ -47,6 +52,7 @@ export function SocialPage({ db, initial = {}, saveSettings, refreshState }) {
     finally { setBusy(false); }
   };
   const person = data?.people.find((p) => p.userId === selected);
+  const owner = data?.ranking?.owner;
   const people = (data?.people || []).filter((p) => `${p.nickname} ${p.userId}`.toLowerCase().includes(search.toLowerCase()));
   const ranked = (data?.ranking?.entries || []).filter((p) => `${p.nickname} ${p.userId}`.toLowerCase().includes(search.toLowerCase()));
   const feedback = Object.fromEntries((data?.feedback || []).map((f) => [f.decisionId, f.verdict]));
@@ -70,10 +76,12 @@ export function SocialPage({ db, initial = {}, saveSettings, refreshState }) {
       <div className="social-ranking-heading"><div><h2><Trophy size={18} /> 好感排名</h2><p className="social-note">{data?.ranking?.total ?? 0} 位普通成员 · 同分并列 · 好感为全局数值</p></div>
         <Select label="排名范围" value={rankScope} options={[{ value: 'conversation', label: '本会话' }, { value: 'global', label: '全局' }]}
           onChange={(e) => { setRankScope(e.target.value); setData(null); }} /></div>
-      {data?.ranking?.owner && <div className="social-ranking-owner"><strong>Owner</strong><span>{data.ranking.owner.userId}</span><b className="social-special">特殊</b><small>不参与数值排名</small></div>}
+      {owner && <div className="social-ranking-owner"><strong>Owner</strong>
+        {owner.nickname && owner.nickname !== 'Owner' && owner.nickname !== owner.userId && <strong>{owner.nickname}</strong>}
+        <span>{owner.userId}</span><b className="social-special">特殊</b><small>不参与数值排名</small></div>}
       <div className="social-ranking-list" aria-label="好感排名列表">
         {ranked.map((p) => <button key={p.userId} className={`social-ranking-row ${selected === p.userId ? 'is-selected' : ''}`} onClick={() => setSelected(p.userId)}>
-          <b className={p.rank <= 3 ? 'social-ranking-leading' : ''}>{p.rank}</b><span><strong>{p.nickname}</strong><small>{p.userId}</small></span><b>{p.score.toFixed(1)}</b>
+          <b className={p.rank <= 3 ? 'social-ranking-leading' : ''}>{p.rank}</b><MemberLabel person={p}/><b>{p.score.toFixed(1)}</b>
         </button>)}
         {!ranked.length && <p className="social-empty">{search ? '没有匹配的排名成员。' : '这个范围还没有普通成员的关系记录。'}</p>}
       </div>
@@ -84,7 +92,7 @@ export function SocialPage({ db, initial = {}, saveSettings, refreshState }) {
         {!people.length && <p className="social-empty">还没有关系记录。启用后，模型会从真实互动开始判断。</p>}
         <button className={`social-member ${!selected ? 'is-selected' : ''}`} onClick={() => setSelected('')}>全部成员<span>查看本会话接话</span></button>
         {people.map((p) => <button key={p.userId} className={`social-member ${selected === p.userId ? 'is-selected' : ''}`} onClick={() => setSelected(p.userId)}>
-          <span><strong>{p.nickname}</strong><small>{p.userId}</small></span><b className={p.affinity.kind === 'owner' ? 'social-special' : ''}>{score(p)}</b>
+          <MemberLabel person={p}/><b className={p.affinity.kind === 'owner' ? 'social-special' : ''}>{score(p)}</b>
           {p.affinity.kind !== 'owner' && <span className="social-meter"><i style={{ width: `${p.affinity.score}%` }} /></span>}
         </button>)}
       </Card>

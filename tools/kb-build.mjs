@@ -117,10 +117,10 @@ const WUXIN_SELF = [
     tags: ['clear', '清除', '冷却', '历史', '缓存', '推图历史'],
     content: [
       '命令：/w osu clear bind（删除绑定）',
-      '/w osu clear cooldown <玩家>（仅所有者私聊取消指定玩家推图冷却）',
-      '/w osu clear recommend <玩家>（仅所有者私聊清除推图历史与冷却）',
-      '/w osu clear cache（仅所有者私聊清除全部用户的 BP 类型分析缓存）',
-      '普通群友只能清除自己的绑定；冷却与推图历史清除涉及他人，仅 owner 可执行。',
+      '/w osu clear cooldown <玩家>（取消指定玩家推图冷却）',
+      '/w osu clear recommend <玩家>（清除推图历史与冷却）',
+      '/w osu clear cache（清除全部用户的 BP 类型分析缓存）',
+      '普通群友只能清除自己的绑定。清除冷却、历史和缓存仅限所有者，群聊和私聊均可使用。',
     ].join('\n'),
     commandExamples: [
       { command: '/w osu clear cooldown LimaPlayer', verifier: 'wuxin' },
@@ -273,7 +273,7 @@ const WUXIN_SELF = [
     title: '模型与搜索',
     tags: ['model', 'search', '模型', '搜索'],
     content: [
-      '仅真实所有者私聊可查看模型列表、切换模型和单独开关 LLM。群聊总结使用 /w summarize。',
+      '只有设置中指定的所有者可以查看模型列表、切换模型和单独开关 LLM，群聊和私聊均可使用。群聊总结使用 /w summarize。',
     ].join('\n'),
     commandExamples: [
       { command: '/w model list', verifier: 'wuxin' },
@@ -341,6 +341,7 @@ function concreteCommandExample(entry) {
     // wuxin commands with multi-action syntax
     affinity: '/w 好感度',
     affinityRank: '/w 好感榜',
+    affinityRankGlobal: '/w 好感榜 全局',
     ownerDirective: '/w 指令 list',
     profile: '/w profile 10003',
     summarizeLarge:'/w summarize 100',
@@ -356,6 +357,7 @@ function concreteCommandExample(entry) {
     summarize: '/w summarize 10',
     pause: '/w pause',
     why: '/w why',
+    whyRequest: '/w why qq:12345:67890',
     help: '/w help',
     ping: '/w ping',
     my: '/w my',

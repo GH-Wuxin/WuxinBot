@@ -28,7 +28,7 @@ export const POLICY_MAP = Object.fromEntries([
 ]);
 export const isMemberPolicyCommand = (command: string) => Object.hasOwn(POLICY_MAP, command);
 
-type Scope = 'any' | 'group' | 'private';
+type Scope = 'any' | 'group' | 'global';
 type Role = 'guest' | 'admin' | 'owner';
 type Options = {
   role?: Role;
@@ -56,6 +56,8 @@ function cmd(
     | 'osuClearCache'
     | 'osuClearRecommend'
     | 'osuClearCooldown'
+    | 'affinityRankGlobal'
+    | 'whyRequest'
     | 'summarizeLarge',
   path: string,
   args: string,
@@ -94,7 +96,7 @@ function cmd(
 const personalRoom = { scope: 'group' } as const;
 const admin = { scope: 'group', role: 'admin' } as const;
 const owner = { role: 'owner' } as const;
-const privateOwner = { role: 'owner', scope: 'private' } as const;
+const globalOwner = { ...owner, scope: 'global' } as const;
 
 export const OWNER_COMMANDS = [
   cmd('info', 'info', '[玩家名或 p:[完整玩家名或ID]]', '玩家能力画像 · BP50 与 PP+', osu, {
@@ -170,34 +172,44 @@ export const OWNER_COMMANDS = [
     ...owner,
     aliases: ['affinity'],
   }),
-  cmd('affinityRank', '好感榜', '', '群内仅本群 · 私聊看全局', control, {
+  cmd('affinityRank', '好感榜', '', '群聊默认本群，私聊默认全局', control, {
     ...owner,
     aliases: ['好感排名', 'affinity-top'],
+  }),
+  cmd('affinityRankGlobal', '好感榜 全局', '', '私发全局好感榜给所有者', control, {
+    ...globalOwner,
+    handler: 'affinityRank',
+    key: 'affinityRank',
+    example: '/w affinity-top global',
+  }),
+  cmd('whyRequest', 'why', '<请求ID>', '私发请求诊断给所有者', control, {
+    ...globalOwner,
+    handler: 'why',
   }),
   cmd('ownerDirective', '指令', 'set 名称 内容 | revoke 名称 | list', '管理当前会话长期指令', control, {
     ...owner,
     aliases: ['directive'],
   }),
-  cmd('pause', 'pause', '', '暂停全局自动回复', control, owner),
-  cmd('resume', 'resume', '', '恢复全局自动回复', control, { ...owner, key: 'pause' }),
-  cmd('llm', 'llm', 'on|off', '单独开关全局 LLM', control, privateOwner),
-  cmd('modelShow', 'model', '[show|list]', '当前模型与上游列表', control, privateOwner),
-  cmd('modelSet', 'model', '<模型名>', '切换全局模型', control, privateOwner),
-  cmd('tasks', 'tasks', '', '查看正在处理的任务', control, privateOwner),
-  cmd('stop', 'stop', '<任务ID>', '中止指定回复', control, privateOwner),
-  cmd('health', 'health', '', 'QQ、模型和 osu! 服务状态', control, privateOwner),
-  cmd('refresh', 'refresh', '', '启动全局画像重算', control, privateOwner),
-  cmd('recalc', 'recalc', '', '全局画像重算进度', control, privateOwner),
+  cmd('pause', 'pause', '', '暂停全局自动回复', control, globalOwner),
+  cmd('resume', 'resume', '', '恢复全局自动回复', control, { ...globalOwner, key: 'pause' }),
+  cmd('llm', 'llm', 'on|off', '单独开关全局 LLM', control, globalOwner),
+  cmd('modelShow', 'model', '[show|list]', '当前模型与上游列表', control, globalOwner),
+  cmd('modelSet', 'model', '<模型名>', '切换全局模型', control, globalOwner),
+  cmd('tasks', 'tasks', '', '查看任务，群内隐藏其他会话详情', control, globalOwner),
+  cmd('stop', 'stop', '<任务ID>', '中止指定回复', control, globalOwner),
+  cmd('health', 'health', '', 'QQ、模型和 osu! 服务状态', control, globalOwner),
+  cmd('refresh', 'refresh', '', '启动全局画像重算', control, globalOwner),
+  cmd('recalc', 'recalc', '', '全局画像重算进度', control, globalOwner),
   cmd('osuClearCache', 'osu clear cache', '', '清除共享分析缓存', control, {
-    ...privateOwner,
+    ...globalOwner,
     handler: 'osu.clear.cache',
   }),
   cmd('osuClearCooldown', 'osu clear cooldown', '<玩家>', '清除推图冷却', control, {
-    ...privateOwner,
+    ...globalOwner,
     handler: 'osu.clear.cooldown',
   }),
   cmd('osuClearRecommend', 'osu clear recommend', '<玩家>', '清除推图历史', control, {
-    ...privateOwner,
+    ...globalOwner,
     handler: 'osu.clear.recommend',
   }),
 ];
@@ -239,6 +251,9 @@ export function matchOwnerCommand(parts: string[]): OwnerCommandMeta | undefined
   const [head, sub = '', action = ''] = parts.slice(1, 4).map((v) => v.toLowerCase());
   if (head === 'model')
     return OWNER_COMMANDS_BY_ID[!sub || sub === 'show' || sub === 'list' ? 'modelShow' : 'modelSet'];
+  if (head === 'why' && sub) return OWNER_COMMANDS_BY_ID.whyRequest;
+  if (paths.get(head)?.id === 'affinityRank' && ['全局', 'global'].includes(sub))
+    return OWNER_COMMANDS_BY_ID.affinityRankGlobal;
   if (head === 'summarize')
     return OWNER_COMMANDS_BY_ID[
       /^\d+$/.test(sub) && Number(sub) >= 100 && Number(sub) <= 500 ? 'summarizeLarge' : 'summarize'
@@ -255,6 +270,10 @@ export function parseOwnerCommandText(text: string): { id: string; args: string 
   return match ? { id: match.id, args: parts.slice(2).join(' ') } : null;
 }
 
-export function allowedInOsuMode(entry: OwnerCommandMeta) {
-  return entry.group === osu || ['mode', 'help', 'groupAdd', 'draw', 'image'].includes(entry.id);
+export function allowedInOsuMode(entry: OwnerCommandMeta, isOwner = false) {
+  return (
+    (isOwner && entry.scope === 'global') ||
+    entry.group === osu ||
+    ['mode', 'help', 'groupAdd', 'draw', 'image'].includes(entry.id)
+  );
 }

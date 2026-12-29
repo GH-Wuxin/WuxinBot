@@ -20,6 +20,7 @@ const { SocialCoordinator } = await import('../server/bot/social/coordinator.ts'
 const { ownerAuthorityPrompt, socialExpressionPrompt } = await import('../server/bot/social/prompts.ts');
 const { ownerAffinityHandler, ownerAffinityRankHandler, ownerDirectiveHandler } = await import('../server/bot/owner/social.ts');
 const { readAffinityRanking } = await import('../server/bot/social/ranking.ts');
+const { senderNameFields, socialMemberNames, createSocialNameLookup } = await import('../server/bot/social/names.ts');
 const { resolveOwnerRoute } = await import('../server/bot/owner/router.ts');
 store.ensureStore();
 const event = (overrides = {}) => ({ source: 'onebot', type: 'group', messageId: crypto.randomUUID(),
@@ -220,12 +221,83 @@ await test('ranking is read-only, scoped, uses displayed ties, and keeps Owner o
 await test('ranking command defaults to room or private global and escapes nickname CQ syntax', async () => {
   seed(); commit(event(), assessment()); commit(event({ userId: '10004', groupId: '20002' }), assessment());
   store.updateDb((db) => { db.users = [{ userId: '10003', groupId: '20001', nickname: '[CQ:at,qq=all]\n伪造第二行' }]; });
-  const sent = [], ctx = { event: event({ userId: '10001' }), commandArgs: '', sendMessage: async (_, text) => sent.push(text) };
+  const sent = [], destinations = [];
+  const ctx = { event: event({ userId: '10001' }), commandArgs: '', sendMessage: async (e, text) => {
+    destinations.push(e.type);
+    sent.push(text);
+  } };
   await ownerAffinityRankHandler(ctx);
   await ownerAffinityRankHandler({ ...ctx, commandArgs: '全局' });
   await ownerAffinityRankHandler({ ...ctx, event: { ...ctx.event, type: 'private' } });
-  assert.match(sent[0], /本群（1 人）/); assert.match(sent[1], /仅限所有者私聊/); assert.doesNotMatch(sent[1], /10004/); assert.match(sent[2], /全局（2 人）/);
+  assert.deepEqual(destinations, ['group', 'private', 'group', 'private']);
+  assert.match(sent[0], /本群（1 人）/);
+  assert.match(sent[1], /全局（2 人）/);
+  assert.doesNotMatch(sent[2], /10004/);
+  assert.equal(sent[1], sent[3]);
   assert.ok(!sent[0].includes('[CQ:')); assert.ok(!sent[0].includes('\n伪造第二行'));
+});
+await test('cards stay in their group, only verified QQ nicknames survive the global projection', async () => {
+  const db = { settings: { selfQq: '7', oneBotHttpUrl: 'mock' }, users: [], messages: [] };
+  const row = (groupId, id, card, nickname, accountId = '7') => {
+    const raw = { self_id: accountId, message_type: 'group', user_id: id, group_id: groupId, sender: { card, nickname } };
+    const e = event({ raw, groupId, userId: id });
+    return { ...e, role: 'user', accountId, nickname: card || nickname, ...senderNameFields(e, accountId) };
+  };
+  db.messages.push(row('11','21','甲群名片','QQ名'), row('12','21','乙群名片','QQ名'),
+    row('11','22','  ','QQ乙'), row('11','21','别的账号','其他昵称','8'),
+    { role:'user', type:'group', accountId:'7', groupId:'11', userId:'23', nickname:'旧名片' });
+  db.users.push({groupId:'11',userId:'21',nickname:'21'}, {groupId:'12',userId:'22',nickname:'乙群私有'});
+  const a = socialMemberNames(db,'group:11'), b = socialMemberNames(db,'group:12');
+  assert.equal(a.get('21'), '甲群名片'); assert.equal(a.get('22'), 'QQ乙');
+  assert.equal(b.get('21'), '乙群名片'); assert.equal(b.get('22'), '乙群私有');
+  assert.equal(a.get('23'), '旧名片');
+  assert.deepEqual([...socialMemberNames(db,null)], [['21','QQ名'],['22','QQ乙']]);
+  assert.equal(socialMemberNames(db,'private:21').size, 0);
+  let calls = 0;
+  const fill = createSocialNameLookup(async () => { calls++; });
+  db.groups = [{groupId:'11',enabled:true}];
+  await fill(db, 'group:11', ['21','22','23'], a);
+  assert.equal(calls, 0);
+  assert.deepEqual(senderNameFields(row('11','21','wrong','wrong','8'), '7'), {});
+});
+await test('name lookups batch and cache within the current account and room, and reject mismatched responses', async () => {
+  const db = { settings: { selfQq: '7', oneBotHttpUrl: 'mock' },
+    groups: ['11','12'].map(groupId => ({groupId,enabled:true})) };
+  const calls = [];
+  const fill = createSocialNameLookup(async (d, action, params) => {
+    calls.push(action);
+    if (action === 'get_login_info') return { user_id: d.settings.selfQq };
+    if (action === 'get_group_member_list') return [
+      { ...params, user_id: 21, card: d.settings.selfQq + '/' + params.group_id, nickname: 'QQ名' },
+      { ...params, user_id: 22, card: ' ', nickname: 'QQ乙' },
+      { group_id: 999, user_id: 23, card: '外群私有' },
+      { ...params, user_id: 24, card: '24', nickname: ' ' },
+    ];
+    if (params.user_id === 23) return { user_id: 23, nick:'QQ丙' };
+    if (params.user_id === 24) return { user_id: 999, nick:'其他人' };
+    throw new Error('offline');
+  });
+  const load = async scope => {
+    const names = new Map();
+    await fill(db, scope, ['21','22','23','24','25'], names);
+    return names;
+  };
+  const [a, again] = await Promise.all([load('group:11'),load('group:11')]);
+  assert.deepEqual([...a], [['21','7/11'],['22','QQ乙'],['23','QQ丙']]);
+  assert.deepEqual(a, again); assert.deepEqual(a, await load('group:11'));
+  assert.equal(calls.filter(x=>x==='get_group_member_list').length, 1);
+  assert.equal(calls.filter(x=>x==='get_stranger_info').length, 3);
+  assert.equal((await load('group:12')).get('21'), '7/12');
+  db.settings.selfQq = '8';
+  assert.equal((await load('group:11')).get('21'), '8/11');
+  db.socialV2 = { views: Object.fromEntries(['21','22','23','24','25'].map(id=>['group:11/'+id, {}])) };
+  const global = await load(null);
+  assert.equal(global.get('21'), 'QQ名');
+  assert.ok(!JSON.stringify([...global]).includes('8/11'));
+  const wrong = createSocialNameLookup(async () => ({ user_id: '7', nick:'错误账号' }));
+  const names = new Map();
+  await wrong(db, null, ['21'], names);
+  assert.equal(names.size, 0);
 });
 await test('query is read-only, creates no unknown member, leaks no other-room summary', async () => {
   seed(); commit(event(), assessment({ summary: '本群讨论过的安排' }));
@@ -347,6 +419,17 @@ const server = http.createServer(async (req, res) => {
   let raw = ''; for await (const part of req) raw += part;
   if (req.url !== '/v1/chat/completions') {
     res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/get_login_info') return res.end(JSON.stringify({status:'ok',retcode:0,data:{user_id:10002}}));
+    if (req.url === '/get_group_member_list') {
+      const {group_id} = JSON.parse(raw);
+      return res.end(JSON.stringify({status:'ok',retcode:0,data:[10001,10003].map(user_id=>({
+        group_id,user_id,card:'本群-'+user_id,nickname:'QQ-'+user_id
+      }))}));
+    }
+    if (req.url === '/get_stranger_info') {
+      const {user_id} = JSON.parse(raw);
+      return res.end(JSON.stringify({status:'ok',retcode:0,data:{user_id,nick:'QQ-'+user_id}}));
+    }
     res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { user_id: '10004', nickname: '成员乙', card: '' } }));
     return;
   }
@@ -665,11 +748,22 @@ await test('console API requires existing admin authentication; corrections and 
     const result = await (await fetch(`${url}/api/social?scope=group:20001`, { headers })).json();
     assert.equal(result.people.find((p) => p.userId === '10001').affinity.kind, 'owner');
     assert.equal(result.ranking.total, 1); assert.equal(result.ranking.entries[0].score, 52);
+    assert.equal(result.ranking.owner.nickname, '本群-10001');
+    assert.equal(result.ranking.entries[0].nickname, '本群-10003');
+    assert.equal(result.people.find(p=>p.userId==='10003').nickname, '本群-10003');
+    const {loadPippiOverview} = await import('../server/bot/pippiOverview.ts');
+    const summary = await loadPippiOverview(store.readDb(), {groupId:'20001',userId:'10003'});
+    assert.equal(summary.selected.person.nickname, '本群-10003');
+    assert.equal(summary.selected.ranking.entries[0].nickname, '本群-10003');
     assert.equal(result.ranking.owner.label, '特殊');
     assert.equal(result.participation.mode, 'natural'); assert.ok(Array.isArray(result.activity.reasons));
     commit(event({ groupId: '20002', userId: '10004' }), assessment({ affinityDelta: 5 }));
     const global = await (await fetch(`${url}/api/social?scope=group:20001&rankScope=global`, { headers })).json();
     assert.equal(global.ranking.total, 2); assert.equal(global.ranking.entries[0].userId, '10004');
+    assert.equal(global.ranking.entries[0].nickname, 'QQ-10004');
+    assert.equal(global.ranking.owner.nickname, 'QQ-10001');
+    assert.ok(!JSON.stringify(global.ranking).includes('本群-'));
+    assert.equal(global.people.find(p=>p.userId==='10003').nickname,'QQ-10003');
     assert.equal(global.people.find((p) => p.userId === '10004').view, null);
     assert.equal((await fetch(`${url}/api/social?scope=group:20001&rankScope=invalid`, { headers })).status, 400);
     const before = structuredClone(store.readDb().socialV2.people);
